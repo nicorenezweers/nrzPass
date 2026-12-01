@@ -2,6 +2,7 @@
 //! Dieselbe Oberflaeche laeuft als Webseite, in der macOS-App (Tauri) und als Popup der
 //! Browser-Erweiterung. Alle Ver- und Entschluesselung passiert hier im Client (WASM).
 
+mod apple;
 mod env;
 mod net;
 mod state;
@@ -19,6 +20,8 @@ fn Root() -> impl IntoView {
     let app = App::new();
     provide_context(app);
     spawn_local(async move { app.boot().await });
+    // macOS-/iOS-App: Tresor fuer die Autofill-Erweiterung freigeben
+    apple::watch(app);
 
     // Aktivitaet merken (Auto-Sperre) und regelmaessig pruefen
     let doc = env::window().document().unwrap();

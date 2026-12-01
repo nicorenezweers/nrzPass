@@ -330,6 +330,30 @@ fn TotpRow(entry: Entry, secret: String) -> impl IntoView {
     }
 }
 
+/// Passkeys eines Logins (nur Metadaten; der private Schluessel bleibt verschluesselt).
+fn passkey_section(login: &api::CipherLogin) -> Option<impl IntoView> {
+    let keys = login.fido2_credentials.clone().filter(|k| !k.is_empty())?;
+    Some(view! {
+        <Section title="Passkeys">
+            {keys.into_iter().map(|k| {
+                let user = k.user_name.clone().filter(|u| !u.is_empty()).or(k.user_display_name.clone()).unwrap_or_default();
+                let rp = k.rp_id.clone().unwrap_or_default();
+                let sub = [Some(rp), k.creation_date.as_deref().map(|d| format!("erstellt {}", env::format_date(d)))]
+                    .into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                view! {
+                    <div class="flex items-center gap-3 px-4 py-2.5">
+                        <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><Icon name="key" /></span>
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm">{if user.is_empty() { "Passkey".to_string() } else { user }}</p>
+                            <p class="truncate text-xs text-muted-foreground">{sub}</p>
+                        </div>
+                    </div>
+                }
+            }).collect_view()}
+        </Section>
+    })
+}
+
 #[component]
 fn Section(#[prop(into)] title: String, children: Children) -> impl IntoView {
     view! {
@@ -453,11 +477,13 @@ pub fn EntryDetail(key: String) -> impl IntoView {
                     {(c.reprompt != 1 || verified.get()).then(|| view! {
                     {(c.cipher_type == cipher_type::LOGIN).then(|| {
                         let launch = uris.iter().find_map(|(u, _)| nrzpass_core::url::launch_url(u));
+                        let passkeys = passkey_section(&login);
                         view! {
                             <Section title="Anmeldedaten">
                                 {opt_rows(&e_login, vec![("Benutzername", login.username.clone(), false), ("Passwort", login.password.clone(), true)])}
                                 {login.totp.clone().filter(|t| !t.is_empty()).map(|t| { let e = e_login.clone(); view! { <TotpRow entry=e secret=t /> } })}
                             </Section>
+                            {passkeys}
                             {(!uris.is_empty()).then(|| view! {
                                 <Section title="Webseiten">
                                     {uris.iter().map(|(u, _)| {
@@ -640,6 +666,13 @@ pub fn EntryEditor(key: Option<String>) -> impl IntoView {
     let username = s(&login.username);
     let password = s(&login.password);
     let totp = s(&login.totp);
+    // Passkeys lassen sich hier nur entfernen (angelegt werden sie von der Seite selbst)
+    let passkeys = RwSignal::new(
+        login.fido2_credentials.clone().unwrap_or_default().iter().map(|k| {
+            let user = k.user_name.clone().filter(|u| !u.is_empty()).or(k.user_display_name.clone()).unwrap_or_default();
+            (k.credential_id.clone().unwrap_or_default(), user, k.rp_id.clone().unwrap_or_default())
+        }).collect::<Vec<_>>(),
+    );
     let show_pw = RwSignal::new(is_new);
     let next_id = StoredValue::new(100u32);
     let uris = RwSignal::new(
@@ -728,6 +761,13 @@ pub fn EntryEditor(key: Option<String>) -> impl IntoView {
                 let mut l = base.get_value().login.unwrap_or_default();
                 l.username = o(username);
                 l.totp = o(totp);
+                let keep: Vec<String> = passkeys.get_untracked().into_iter().map(|p| p.0).collect();
+                if let Some(list) = l.fido2_credentials.as_mut() {
+                    list.retain(|k| keep.contains(&k.credential_id.clone().unwrap_or_default()));
+                }
+                if l.fido2_credentials.as_ref().is_some_and(|v| v.is_empty()) {
+                    l.fido2_credentials = None;
+                }
                 let new_uris: Vec<api::LoginUri> = uris
                     .get_untracked()
                     .iter()
@@ -838,6 +878,22 @@ pub fn EntryEditor(key: Option<String>) -> impl IntoView {
                     <Field label="Authenticator-Schlüssel (TOTP)" hint="Base32-Schlüssel oder otpauth://-Link – nrzPass erzeugt dann die Einmalcodes.">
                         <Input value=totp mono=true placeholder="JBSWY3DPEHPK3PXP" />
                     </Field>
+                    {move || (!passkeys.get().is_empty()).then(|| view! {
+                        <div class="grid gap-2">
+                            <Label>"Passkeys"</Label>
+                            {passkeys.get().into_iter().map(|(id, user, rp)| {
+                                let id2 = id.clone();
+                                view! {
+                                    <div class="flex items-center gap-2 rounded-lg border border-border px-3 py-2">
+                                        <Icon name="key" />
+                                        <span class="min-w-0 flex-1 truncate text-sm">{if user.is_empty() { rp.clone() } else { format!("{user} · {rp}") }}</span>
+                                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Icon class="size-8 shrink-0" title="Passkey entfernen"
+                                            on_click=Callback::new(move |_| passkeys.update(|v| v.retain(|x| x.0 != id2)))><Icon name="x" /></Button>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    })}
                     <div class="grid gap-2">
                         <Label>"Webseiten"</Label>
                         <For each=move || uris.get() key=|u| u.id children=move |u| view! {

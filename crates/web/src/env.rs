@@ -52,10 +52,17 @@ pub fn is_firefox() -> bool {
     window().location().protocol().unwrap_or_default() == "moz-extension:"
 }
 
+/// iPhone/iPad (Tauri-App auf iOS)?
+pub fn is_ios() -> bool {
+    let ua = window().navigator().user_agent().unwrap_or_default();
+    ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod")
+}
+
 /// Bitwarden-Geraetetyp und Client-Name fuer die Anmeldung.
 pub fn device() -> (i64, &'static str, &'static str) {
     match platform() {
         Platform::Web => (9, "web", "nrzPass Web"),
+        Platform::Tauri if is_ios() => (1, "desktop", "nrzPass iOS"),
         Platform::Tauri => (7, "desktop", "nrzPass macOS"),
         Platform::Extension if is_firefox() => (3, "browser", "nrzPass Firefox"),
         Platform::Extension => (2, "browser", "nrzPass Chrome"),

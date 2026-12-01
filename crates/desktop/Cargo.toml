@@ -10,6 +10,11 @@ publish.workspace = true
 name = "nrzpass-desktop"
 path = "src/main.rs"
 
+# Bibliothek fuer Tauri Mobile (iOS: staticlib, gelinkt von gen/apple) und fuer die macOS-App (rlib)
+[lib]
+name = "nrzpass_desktop_lib"
+crate-type = ["staticlib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -18,8 +23,24 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
 url = "2"
+
+# Nur Desktop: Selbst-Update (auf iOS kommen Updates ueber TestFlight/App Store)
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
+# Apple: Tresor fuer die Autofill-Erweiterung freigeben (App Group, Schluesselbund, Identity-Store)
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+nrzpass-core.workspace = true
+nrzpass-apple-ffi = { path = "../apple-ffi" }
+security-framework = { version = "3", features = ["OSX_10_15"] }
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSFileManager", "NSData", "NSArray", "NSError", "NSObject"] }
+objc2-authentication-services = { version = "0.3", default-features = false, features = [
+  "std", "block2", "ASCredentialIdentity", "ASCredentialIdentityStore", "ASCredentialServiceIdentifier",
+  "ASPasswordCredentialIdentity", "ASPasskeyCredentialIdentity", "ASOneTimeCodeCredentialIdentity",
+] }

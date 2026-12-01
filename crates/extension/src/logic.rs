@@ -14,6 +14,9 @@ pub struct IndexItem {
     pub totp: Option<String>,
     pub uris: Vec<(String, Option<i64>)>,
     pub reprompt: i64,
+    /// Passkeys des Eintrags; `key_value` ist mit dem Sitzungsschluessel versiegelt.
+    pub passkeys: Vec<nrzpass_core::api::Fido2Credential>,
+    pub edit: bool,
 }
 
 impl IndexItem {
@@ -24,6 +27,50 @@ impl IndexItem {
     pub fn primary_id(&self) -> Option<&str> {
         self.key.strip_prefix("nrz:")
     }
+}
+
+/// Passende Passkeys fuer eine Anmeldung (`allow` = rohe IDs, leer = auffindbare).
+pub fn passkey_candidates(index: &[IndexItem], rp_id: &str, allow: &[Vec<u8>]) -> Vec<PasskeyRow> {
+    use nrzpass_core::passkey::{credential_id_bytes, matches_rp};
+    let mut out = Vec::new();
+    for item in index {
+        for (i, k) in item.passkeys.iter().enumerate() {
+            if !matches_rp(k, rp_id) {
+                continue;
+            }
+            let Some(raw) = k.credential_id.as_deref().and_then(credential_id_bytes) else { continue };
+            let ok = if allow.is_empty() { k.discoverable.as_deref() != Some("false") } else { allow.contains(&raw) };
+            if ok {
+                out.push(PasskeyRow {
+                    key: item.key.clone(),
+                    index: i,
+                    name: item.name.clone(),
+                    user_name: k.user_name.clone().filter(|u| !u.is_empty()).or_else(|| k.user_display_name.clone()).unwrap_or_default(),
+                    reprompt: item.reprompt == 1,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Gibt es schon einen der ausgeschlossenen Passkeys (`excludeCredentials`)?
+pub fn passkey_excluded(index: &[IndexItem], rp_id: &str, exclude: &[Vec<u8>]) -> bool {
+    use nrzpass_core::passkey::{credential_id_bytes, matches_rp};
+    index.iter().flat_map(|i| &i.passkeys).any(|k| {
+        matches_rp(k, rp_id) && k.credential_id.as_deref().and_then(credential_id_bytes).is_some_and(|r| exclude.contains(&r))
+    })
+}
+
+/// Eintrag fuer die Passkey-Auswahl.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyRow {
+    pub key: String,
+    pub index: usize,
+    pub name: String,
+    pub user_name: String,
+    pub reprompt: bool,
 }
 
 pub fn parse_index(json: &str) -> Vec<IndexItem> {
@@ -129,6 +176,30 @@ mod tests {
         assert_eq!(decide(&idx, p, "neu", "", &[]), Decision::None);
         assert_eq!(decide(&idx, "chrome://settings", "a", "b", &[]), Decision::None);
         assert_eq!(decide(&idx, "https://evil-github.com", "nico", "alt", &[]), Decision::New);
+    }
+
+    #[test]
+    fn passkey_rows() {
+        let k = |id: &str, disc: Option<&str>| nrzpass_core::api::Fido2Credential {
+            credential_id: Some(id.into()),
+            rp_id: Some("example.com".into()),
+            user_name: Some("nico".into()),
+            discoverable: disc.map(String::from),
+            ..Default::default()
+        };
+        let id1 = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let id2 = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let mut a = item("nrz:1", "nico", "", "https://example.com");
+        a.passkeys = vec![k(id1, Some("true")), k(id2, Some("false"))];
+        let idx = vec![a];
+        let rows = passkey_candidates(&idx, "example.com", &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].index, 0);
+        let raw2 = nrzpass_core::passkey::credential_id_bytes(id2).unwrap();
+        assert_eq!(passkey_candidates(&idx, "example.com", &[raw2.clone()])[0].index, 1);
+        assert!(passkey_candidates(&idx, "other.com", &[]).is_empty());
+        assert!(passkey_excluded(&idx, "example.com", &[raw2]));
+        assert!(!passkey_excluded(&idx, "example.com", &[vec![1, 2, 3]]));
     }
 
     #[test]

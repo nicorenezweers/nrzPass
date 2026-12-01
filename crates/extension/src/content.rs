@@ -6,6 +6,8 @@
 //! Klicks darin ausloesen (zusaetzlich zaehlen nur echte Klicks, `isTrusted`). Passwoerter
 //! erreichen die Seite nur durch das Ausfuellen selbst.
 
+mod pk;
+
 use crate::ext;
 use crate::logic;
 use nrzpass_core::detect::{self, FieldInfo, FieldKind, FormKind};
@@ -49,6 +51,7 @@ const CSS: &str = r#"
 .btn:hover { background: #262626; }
 .btn.primary { background: #f5f5f5; color: #141414; border-color: #f5f5f5; }
 .btn.primary:hover { background: #e5e5e5; }
+.list { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; max-height: 240px; overflow-y: auto; }
 svg { display: block; flex-shrink: 0; }
 "#;
 
@@ -85,6 +88,7 @@ enum Action {
     Fill(String),
     Generate(String),
     Totp(String),
+    Passkey(String, usize),
 }
 
 struct Ui {
@@ -147,6 +151,7 @@ pub fn start() {
         return;
     }
     ST.with(|s| s.borrow_mut().tracked = Some(js_sys::WeakSet::new()));
+    pk::start();
     scan();
     // Feld hatte schon beim Laden den Fokus (z. B. 2FA-Seite mit autofocus)
     if let Some(el) = doc().active_element().and_then(|a| a.dyn_into::<HtmlInputElement>().ok()) {
@@ -451,6 +456,7 @@ fn close_dropdown() {
 enum Row {
     Login { name: String, user: String },
     Totp { name: String, user: String },
+    Passkey { name: String, user: String },
     Generate(String),
     Msg(String),
     Err(String),
@@ -487,6 +493,20 @@ fn render(anchor: &HtmlInputElement, rows: Vec<Row>) {
                 let t = el("div", "t", None);
                 t.append_child(&el("div", "n", Some(&name))).ok();
                 t.append_child(&el("div", "s", Some(&if user.is_empty() { "2FA-Code einfügen".to_string() } else { format!("2FA-Code einfügen · {user}") }))).ok();
+                item.append_child(&t).ok();
+                dd.append_child(&item).ok();
+            }
+            Row::Passkey { name, user } => {
+                let item = el("div", "item", None);
+                let _ = item.set_attribute("data-i", &i.to_string());
+                let _ = item.set_attribute("role", "option");
+                i += 1;
+                let av = el("div", "av", None);
+                av.set_inner_html(pk::KEY_ICON);
+                item.append_child(&av).ok();
+                let t = el("div", "t", None);
+                t.append_child(&el("div", "n", Some(if user.is_empty() { &name } else { &user }))).ok();
+                t.append_child(&el("div", "s", Some(&format!("Passkey · {name}")))).ok();
                 item.append_child(&t).ok();
                 dd.append_child(&item).ok();
             }
@@ -605,12 +625,17 @@ fn on_focus(input: HtmlInputElement) {
                 actions.push(Action::Generate(pw.to_string()));
             }
         } else {
+            // Offene bedingte Passkey-Anmeldung der Seite: Passkeys zuerst
+            for (row, key, index) in pk::dropdown_rows() {
+                rows.push(row);
+                actions.push(Action::Passkey(key, index));
+            }
             let r = ext::send(json!({"type": "get_logins"})).await;
             if r.is_null() {
                 return;
             }
             if r["locked"].as_bool().unwrap_or(true) {
-                if kind == FieldKind::CurrentPassword {
+                if kind == FieldKind::CurrentPassword && rows.is_empty() {
                     rows.push(Row::Msg("nrzPass ist gesperrt – klicke auf das nrzPass-Symbol in der Symbolleiste.".into()));
                 }
             } else {
@@ -699,6 +724,10 @@ fn activate(i: usize) {
     let (Some(action), Some(target)) = (action, target) else { return };
     let Some((group, _)) = group_of(&target) else { return };
     match action {
+        Action::Passkey(key, index) => {
+            close_dropdown();
+            pk::use_conditional(key, index);
+        }
         Action::Generate(pw) => {
             let fields = group.of(FieldKind::NewPassword);
             fill_fields(&fields, &pw);
@@ -966,6 +995,9 @@ fn bar_text(title: &str, sub: &str) {
 }
 
 fn bar_action(a: &str) {
+    if a.starts_with("pk-") {
+        return pk::action(a);
+    }
     match a {
         "save" => {
             bar_text("Wird verschlüsselt und gespeichert …", "");
