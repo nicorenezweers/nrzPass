@@ -96,6 +96,17 @@ fn parse_cipher(body: Value) -> ApiResult<CipherIn> {
                 check_enc(u.get("uri"), "login.uris.uri")?;
             }
         }
+        // Passkeys: alles ausser creationDate muss verschluesselt sein (Zero-Knowledge)
+        if let Some(Value::Array(creds)) = l.get("fido2Credentials") {
+            for c in creds {
+                let Value::Object(c) = c else { return Err(ApiError::bad("login.fido2Credentials ungueltig.")) };
+                for (k, v) in c {
+                    if k != "creationDate" {
+                        check_enc(Some(v), &format!("login.fido2Credentials.{k}"))?;
+                    }
+                }
+            }
+        }
     }
     check_obj_fields(m.get("card"), "card")?;
     check_obj_fields(m.get("identity"), "identity")?;

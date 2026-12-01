@@ -1,0 +1,5 @@
+module NrzPassCore {
+    header "nrzpass_apple.h"
+    link "nrzpass_apple_ffi"
+    export *
+}

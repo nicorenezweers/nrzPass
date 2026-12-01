@@ -192,6 +192,44 @@ pub struct CipherLogin {
     pub uris: Option<Vec<LoginUri>>,
     #[serde(default)]
     pub password_revision_date: Option<String>,
+    /// Passkeys (Bitwarden "fido2Credentials"); siehe [`crate::passkey`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fido2_credentials: Option<Vec<Fido2Credential>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Passkey im Bitwarden/Vaultwarden-Format. Alle Textfelder ausser `creation_date` sind EncStrings
+/// (im entschluesselten Eintrag Klartext). `key_value` ist der private Schluessel (PKCS#8, base64url).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Fido2Credential {
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub key_type: Option<String>,
+    #[serde(default)]
+    pub key_algorithm: Option<String>,
+    #[serde(default)]
+    pub key_curve: Option<String>,
+    #[serde(default)]
+    pub key_value: Option<String>,
+    #[serde(default)]
+    pub rp_id: Option<String>,
+    #[serde(default)]
+    pub user_handle: Option<String>,
+    #[serde(default)]
+    pub user_name: Option<String>,
+    #[serde(default)]
+    pub counter: Option<String>,
+    #[serde(default)]
+    pub rp_name: Option<String>,
+    #[serde(default)]
+    pub user_display_name: Option<String>,
+    #[serde(default)]
+    pub discoverable: Option<String>,
+    #[serde(default)]
+    pub creation_date: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

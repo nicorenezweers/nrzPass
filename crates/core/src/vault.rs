@@ -68,6 +68,15 @@ fn walk_public(c: &mut Cipher, f: &mut impl FnMut(&mut String) -> Result<()>) ->
         for u in l.uris.iter_mut().flatten() {
             map_opt(&mut u.uri, f)?;
         }
+        for k in l.fido2_credentials.iter_mut().flatten() {
+            for v in [
+                &mut k.credential_id, &mut k.key_type, &mut k.key_algorithm, &mut k.key_curve, &mut k.rp_id,
+                &mut k.user_handle, &mut k.user_name, &mut k.counter, &mut k.rp_name, &mut k.user_display_name,
+                &mut k.discoverable,
+            ] {
+                map_opt(v, f)?;
+            }
+        }
     }
     if let Some(k) = c.card.as_mut() {
         for v in [&mut k.cardholder_name, &mut k.brand, &mut k.exp_month, &mut k.exp_year] {
@@ -99,6 +108,9 @@ fn walk_secret(c: &mut Cipher, f: &mut impl FnMut(&mut String) -> Result<()>) ->
     if let Some(l) = c.login.as_mut() {
         map_opt(&mut l.password, f)?;
         map_opt(&mut l.totp, f)?;
+        for k in l.fido2_credentials.iter_mut().flatten() {
+            map_opt(&mut k.key_value, f)?;
+        }
     }
     if let Some(k) = c.card.as_mut() {
         map_opt(&mut k.number, f)?;

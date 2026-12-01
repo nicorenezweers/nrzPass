@@ -746,6 +746,13 @@ impl App {
                         "totp": seal(l.totp.as_deref()),
                         "uris": x.uris().into_iter().map(|(u, m)| json!([u, m])).collect::<Vec<_>>(),
                         "reprompt": x.cipher.reprompt,
+                        // Passkeys: Metadaten offen, privater Schluessel mit dem Sitzungsschluessel versiegelt
+                        "passkeys": l.fido2_credentials.iter().flatten().filter_map(|k| {
+                            let mut k = k.clone();
+                            k.key_value = Some(seal(k.key_value.as_deref())?);
+                            Some(k)
+                        }).collect::<Vec<_>>(),
+                        "edit": x.cipher.edit,
                     })
                 })
                 .collect()

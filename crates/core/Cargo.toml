@@ -27,6 +27,7 @@ getrandom_rsa = { package = "getrandom", version = "0.4", features = ["sys_rng"]
 rand_core = { version = "0.6", features = ["getrandom"] }
 getrandom = "0.2"
 subtle = "2"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std"] }
 thiserror = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

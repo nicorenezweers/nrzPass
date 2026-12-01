@@ -103,6 +103,7 @@ pub async fn bg_message(msg: JsValue, sender: JsValue) -> Result<JsValue, JsValu
     let sender = ext::from_js(&sender);
     let frame_url = sender["url"].as_str().unwrap_or("").to_string();
     let tab_id = sender.pointer("/tab/id").and_then(Value::as_i64);
+    let top_url = sender.pointer("/tab/url").and_then(Value::as_str).filter(|u| !u.is_empty()).unwrap_or(&frame_url).to_string();
     let from_extension_page = !frame_url.is_empty() && frame_url.starts_with(&own_url_prefix());
     let out = match msg["type"].as_str().unwrap_or("") {
         "status" => json!({ "locked": keys().await.is_none() }),
@@ -143,6 +144,22 @@ pub async fn bg_message(msg: JsValue, sender: JsValue) -> Result<JsValue, JsValu
                 ext::store_set(Area::Local, NEVER, &serde_json::to_string(&list).unwrap_or_default()).await;
             }
             clear_pending(tab_id).await;
+            json!({ "ok": true })
+        }
+        "passkey_create" => passkey_create(&msg, &frame_url, &top_url, tab_id).await,
+        "passkey_create_confirm" => {
+            let r = passkey_create_confirm(&frame_url, tab_id, msg["target"].as_str()).await;
+            r.unwrap_or_else(|e| json!({ "error": e }))
+        }
+        "passkey_get" => passkey_get(&msg, &frame_url, &top_url, tab_id).await,
+        "passkey_get_confirm" => {
+            let r = passkey_get_confirm(&frame_url, tab_id, msg["key"].as_str().unwrap_or(""), msg["index"].as_u64().unwrap_or(0) as usize).await;
+            r.unwrap_or_else(|e| json!({ "error": e }))
+        }
+        "passkey_cancel" => {
+            if let Some(t) = tab_id {
+                ext::store_remove(Area::Session, &[&passkey_key(t)]).await;
+            }
             json!({ "ok": true })
         }
         "unlocked" if from_extension_page => {
@@ -315,6 +332,192 @@ async fn get_pending(frame_url: &str, tab: Option<i64>) -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Passkeys (navigator.credentials.create/get)
+//
+// Die Seite liefert nur die Optionen; Herkunft und RP-ID werden aus `sender.url` (vom Browser
+// gesetzt) geprueft. Der Plan liegt bis zur Bestaetigung im Sitzungsspeicher, gebunden an Tab
+// und Frame-Adresse; signiert wird erst nach einem echten Klick im Dialog des Inhaltsskripts.
+// ---------------------------------------------------------------------------------------------
+
+const PASSKEY_TTL_MS: f64 = 5.0 * 60_000.0;
+
+fn passkey_key(tab: i64) -> String {
+    format!("nrzpass.passkey.{tab}")
+}
+
+async fn store_plan(tab: i64, frame_url: &str, kind: &str, plan: Value) {
+    let v = json!({ "kind": kind, "frame": frame_url, "plan": plan, "ts": ext::now_ms() });
+    ext::store_set(Area::Session, &passkey_key(tab), &v.to_string()).await;
+}
+
+async fn take_plan(tab: Option<i64>, frame_url: &str, kind: &str) -> Result<Value, String> {
+    let tab = tab.ok_or("Kein Tab")?;
+    let v: Value = ext::store_get(Area::Session, &passkey_key(tab))
+        .await
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .ok_or("Anfrage abgelaufen")?;
+    ext::store_remove(Area::Session, &[&passkey_key(tab)]).await;
+    if v["kind"].as_str() != Some(kind) || v["frame"].as_str() != Some(frame_url) {
+        return Err("Anfrage gehört nicht zu dieser Seite".into());
+    }
+    if ext::now_ms() - v["ts"].as_f64().unwrap_or(0.0) > PASSKEY_TTL_MS {
+        return Err("Anfrage abgelaufen".into());
+    }
+    Ok(v["plan"].clone())
+}
+
+fn pk_err(e: nrzpass_core::passkey::PasskeyError) -> Value {
+    json!({ "error": e.to_string(), "name": e.dom_name() })
+}
+
+async fn passkey_create(msg: &Value, frame_url: &str, top_url: &str, tab: Option<i64>) -> Value {
+    use nrzpass_core::passkey;
+    let Some(tab) = tab else { return json!({ "fallback": true }) };
+    let plan = match passkey::browser_create_plan(&msg["options"], frame_url, top_url) {
+        Ok(p) => p,
+        Err(e) => return pk_err(e),
+    };
+    let Some(idx) = index().await else {
+        return json!({ "locked": true, "rpId": plan.rp_id, "userName": plan.user_name });
+    };
+    if logic::passkey_excluded(&idx, &plan.rp_id, &plan.exclude_raw()) {
+        return json!({ "excluded": true, "rpId": plan.rp_id });
+    }
+    // Vorhandener Login derselben Seite mit gleichem Benutzernamen (eigener Tresor, aenderbar)
+    let rp_url = format!("https://{}", plan.rp_id);
+    let user = plan.user_name.to_lowercase();
+    let mut logins: Vec<&IndexItem> = idx
+        .iter()
+        .filter(|i| i.primary_id().is_some() && i.edit && (i.matches(&rp_url) || i.matches(frame_url)))
+        .filter(|i| !i.passkeys.iter().any(|k| passkey::matches_rp(k, &plan.rp_id) && k.user_handle.as_deref() != Some(plan.user_handle.as_str())))
+        .collect();
+    logins.sort_by_key(|i| i.username.as_deref().unwrap_or("").to_lowercase() != user);
+    let targets: Vec<Value> = logins
+        .iter()
+        .take(5)
+        .map(|i| json!({ "key": i.key, "name": i.name, "username": i.username.clone().unwrap_or_default() }))
+        .collect();
+    let suggested = logins
+        .first()
+        .filter(|i| !user.is_empty() && i.username.as_deref().unwrap_or("").to_lowercase() == user)
+        .map(|i| i.key.clone());
+    let out = json!({
+        "rpId": plan.rp_id, "rpName": plan.rp_name, "userName": plan.user_name,
+        "userDisplayName": plan.user_display_name, "targets": targets, "suggested": suggested,
+    });
+    store_plan(tab, frame_url, "create", serde_json::to_value(&plan).unwrap_or_default()).await;
+    touch().await;
+    out
+}
+
+async fn passkey_create_confirm(frame_url: &str, tab: Option<i64>, target: Option<&str>) -> Result<Value, String> {
+    use nrzpass_core::passkey;
+    let plan: passkey::CreatePlan = serde_json::from_value(take_plan(tab, frame_url, "create").await?).map_err(|e| e.to_string())?;
+    let k = keys().await.ok_or("nrzPass ist gesperrt")?;
+    let user_key = SymmetricKey::from_b64(k["userKey"].as_str().unwrap_or("")).map_err(|_| "Schlüssel ungültig")?;
+    let ik = index_key().await.ok_or("nrzPass ist gesperrt")?;
+    let ring = KeyRing::new(user_key);
+    let (mut cred, response) = passkey::browser_create(&plan, &now_iso()).map_err(|e| e.to_string())?;
+    let saved: Cipher = match target.and_then(|t| t.strip_prefix("nrz:")) {
+        Some(id) => {
+            let enc: Cipher = api::from_value_lenient(authed("GET", &format!("/api/ciphers/{id}"), None).await?).map_err(|e| e.to_string())?;
+            let mut plain = vault::decrypt_cipher(&ring, &enc).map_err(|e| e.to_string())?;
+            passkey::attach(&mut plain, std::mem::take(&mut cred));
+            put_cipher(&ring, id, plain).await?
+        }
+        None => {
+            let mut plain = passkey::new_login(&cred);
+            if let Some(v) = cred.key_value.as_mut() {
+                v.zeroize();
+            }
+            let req = vault::encrypt_cipher(&ring, &plain).map_err(|e| e.to_string());
+            vault::wipe_secrets(&mut plain);
+            let body = serde_json::to_value(&req?).map_err(|e| e.to_string())?;
+            api::from_value_lenient(authed("POST", "/api/ciphers", Some(body)).await?).map_err(|e| e.to_string())?
+        }
+    };
+    index_upsert(&ring, &ik, &saved).await?;
+    touch().await;
+    refresh_badges().await;
+    Ok(json!({ "credential": response }))
+}
+
+async fn put_cipher(ring: &KeyRing, id: &str, mut plain: Cipher) -> Result<Cipher, String> {
+    let req = vault::encrypt_cipher(ring, &plain).map_err(|e| e.to_string());
+    vault::wipe_secrets(&mut plain);
+    let body = serde_json::to_value(&req?).map_err(|e| e.to_string())?;
+    api::from_value_lenient(authed("PUT", &format!("/api/ciphers/{id}"), Some(body)).await?).map_err(|e| e.to_string())
+}
+
+async fn passkey_get(msg: &Value, frame_url: &str, top_url: &str, tab: Option<i64>) -> Value {
+    use nrzpass_core::passkey;
+    let Some(tab) = tab else { return json!({ "fallback": true }) };
+    let mediation = msg["mediation"].as_str().unwrap_or("optional");
+    let plan = match passkey::browser_get_plan(&msg["options"], frame_url, top_url, mediation) {
+        Ok(p) => p,
+        Err(e) => return pk_err(e),
+    };
+    let Some(idx) = index().await else { return json!({ "locked": true, "rpId": plan.rp_id }) };
+    let items = logic::passkey_candidates(&idx, &plan.rp_id, &plan.allow_raw());
+    let out = json!({ "rpId": plan.rp_id, "items": items });
+    if !items.is_empty() {
+        store_plan(tab, frame_url, "get", serde_json::to_value(&plan).unwrap_or_default()).await;
+    }
+    out
+}
+
+async fn passkey_get_confirm(frame_url: &str, tab: Option<i64>, key: &str, index_no: usize) -> Result<Value, String> {
+    use nrzpass_core::passkey;
+    let plan: passkey::GetPlan = serde_json::from_value(take_plan(tab, frame_url, "get").await?).map_err(|e| e.to_string())?;
+    let (Some(idx), Some(ik)) = (index().await, index_key().await) else { return Err("nrzPass ist gesperrt".into()) };
+    let item = idx.iter().find(|i| i.key == key).ok_or("Eintrag nicht gefunden")?;
+    if item.reprompt == 1 {
+        return Err("Dieser Eintrag verlangt das Master-Passwort – bitte über das nrzPass-Symbol anmelden".into());
+    }
+    let mut cred = item.passkeys.get(index_no).cloned().ok_or("Passkey nicht gefunden")?;
+    if !passkey::matches_rp(&cred, &plan.rp_id) {
+        return Err("Passkey gehört zu einer anderen Seite".into());
+    }
+    let secret = open(&ik, cred.key_value.as_deref()).ok_or("Passkey nicht entschlüsselbar")?;
+    cred.key_value = Some(secret.to_string());
+    drop(secret);
+    // Zaehler: nur weiterzaehlen, wenn der Passkey schon einen hat (0 = kein Zaehler)
+    let counter = cred.counter.as_deref().and_then(|c| c.parse::<u32>().ok()).unwrap_or(0);
+    if counter > 0 {
+        cred.counter = Some((counter + 1).to_string());
+    }
+    let r = passkey::browser_get(&plan, &cred).map_err(|e| e.to_string());
+    if let Some(v) = cred.key_value.as_mut() {
+        v.zeroize();
+    }
+    let response = r?;
+    touch().await;
+    if counter > 0 {
+        if let Some(id) = item.primary_id().filter(|_| item.edit).map(String::from) {
+            let cred_id = cred.credential_id.clone();
+            let _ = bump_counter(&id, cred_id.as_deref(), counter + 1).await;
+        }
+    }
+    Ok(json!({ "credential": response }))
+}
+
+/// Neuen Zaehlerstand eines Passkeys speichern (beste Muehe).
+async fn bump_counter(id: &str, cred_id: Option<&str>, counter: u32) -> Result<(), String> {
+    let k = keys().await.ok_or("gesperrt")?;
+    let ring = KeyRing::new(SymmetricKey::from_b64(k["userKey"].as_str().unwrap_or("")).map_err(|_| "Schlüssel ungültig")?);
+    let ik = index_key().await.ok_or("gesperrt")?;
+    let enc: Cipher = api::from_value_lenient(authed("GET", &format!("/api/ciphers/{id}"), None).await?).map_err(|e| e.to_string())?;
+    let mut plain = vault::decrypt_cipher(&ring, &enc).map_err(|e| e.to_string())?;
+    let Some(c) = plain.login.as_mut().and_then(|l| l.fido2_credentials.as_mut()).and_then(|l| l.iter_mut().find(|k| k.credential_id.as_deref() == cred_id)) else {
+        vault::wipe_secrets(&mut plain);
+        return Ok(());
+    };
+    c.counter = Some(counter.to_string());
+    let saved = put_cipher(&ring, id, plain).await?;
+    index_upsert(&ring, &ik, &saved).await
+}
+
+// ---------------------------------------------------------------------------------------------
 // Speichern auf dem nrzPass-Server
 // ---------------------------------------------------------------------------------------------
 
@@ -367,29 +570,51 @@ async fn save_pending(frame_url: &str, tab: Option<i64>) -> Result<(), String> {
         }
     };
     // Index sofort aktualisieren, damit Ausfuellen ohne neues Synchronisieren klappt
-    let dec = vault::reveal(&ring, &vault::decrypt_listing(&ring, &saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let login = dec.login.clone().unwrap_or_default();
+    index_upsert(&ring, &ik, &saved).await?;
+    clear_pending(tab).await;
+    touch().await;
+    refresh_badges().await;
+    Ok(())
+}
+
+/// Schreibt einen gespeicherten (verschluesselten) Eintrag in den Sitzungs-Index.
+async fn index_upsert(ring: &KeyRing, ik: &SymmetricKey, saved: &Cipher) -> Result<(), String> {
+    let dec = vault::reveal(ring, &vault::decrypt_listing(ring, saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut login = dec.login.clone().unwrap_or_default();
+    let passkeys = login
+        .fido2_credentials
+        .iter()
+        .flatten()
+        .map(|k| {
+            let mut k = k.clone();
+            k.key_value = seal(ik, k.key_value.as_deref());
+            k
+        })
+        .collect();
     let item = IndexItem {
         key: format!("nrz:{}", dec.id),
         name: dec.name.clone().unwrap_or_default(),
         username: login.username.clone(),
-        password: seal(&ik, login.password.as_deref()),
-        totp: seal(&ik, login.totp.as_deref()),
+        password: seal(ik, login.password.as_deref()),
+        totp: seal(ik, login.totp.as_deref()),
         uris: login.uris.clone().unwrap_or_default().into_iter().filter_map(|u| Some((u.uri?, u.match_type))).collect(),
         reprompt: dec.reprompt,
+        passkeys,
+        edit: dec.edit,
     };
-    let mut login = login;
     for v in [&mut login.password, &mut login.totp].into_iter().flatten() {
         v.zeroize();
+    }
+    for k in login.fido2_credentials.iter_mut().flatten() {
+        if let Some(v) = k.key_value.as_mut() {
+            v.zeroize();
+        }
     }
     drop(dec);
     let mut idx = index().await.unwrap_or_default();
     idx.retain(|i| i.key != item.key);
     idx.push(item);
     ext::store_set(Area::Session, INDEX, &serde_json::to_string(&idx).unwrap_or_default()).await;
-    clear_pending(tab).await;
-    touch().await;
-    refresh_badges().await;
     Ok(())
 }
 
