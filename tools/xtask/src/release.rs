@@ -90,8 +90,12 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
         return Err(format!("Tag {tag} gibt es schon - neue Version waehlen.").into());
     }
 
-    crate::web::build()?;
-    server()?;
+    if !flag("SKIP_WEB") {
+        crate::web::build()?;
+    }
+    if !flag("SKIP_SERVER") {
+        server()?;
+    }
     if !flag("SKIP_MAC") {
         mac()?;
     }
@@ -140,7 +144,11 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
         },
     });
     fs::write(out.join("update.json"), serde_json::to_string_pretty(&update)? + "\n")?;
-    let sums = sha256sums(&out, &["nrzpass-amd64.gz", "nrzpass-arm64.gz", "downloads/*", "updates/*"])?;
+    let mut sum_files = vec!["nrzpass-amd64.gz", "nrzpass-arm64.gz", "downloads/*"];
+    if fs::read_dir(out.join("updates"))?.next().is_some() {
+        sum_files.push("updates/*");
+    }
+    let sums = sha256sums(&out, &sum_files)?;
 
     step(&format!("Zweig umbrel, Tag {tag}"));
     let dir = std::env::temp_dir().join(format!("nrzpass-umbrel-{}", std::process::id()));
