@@ -14,4 +14,4 @@ Quellcode liegt auf `main`.
 | `update.json` | Update-Info für die Browser-Erweiterung |
 | `SHA256SUMS` | Prüfsummen |
 
-Stand: nrzPass 1.1.0, gebaut aus `62dc74c` mit `scripts/umbrel-release.sh 1.1.0`.
+Stand: nrzPass 1.1.1, gebaut aus `2fc2ccc` mit `cargo xtask umbrel 1.1.1`.
