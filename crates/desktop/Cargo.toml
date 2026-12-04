@@ -25,7 +25,9 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
 serde.workspace = true
 serde_json.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+# TLS mit aws-lc-rs statt ring: hybrider Post-Quanten-Schluesselaustausch X25519MLKEM768
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "http2"] }
+rustls = { version = "0.23.27", default-features = false, features = ["std", "tls12", "logging", "aws_lc_rs", "prefer-post-quantum"] }
 url = "2"
 
 # Nur Desktop: Selbst-Update (auf iOS kommen Updates ueber TestFlight/App Store)

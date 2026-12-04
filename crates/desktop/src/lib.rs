@@ -190,6 +190,10 @@ use apple::{autofill_clear, autofill_share};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // rustls mit aws-lc-rs: bietet zuerst den hybriden Post-Quanten-Schluesselaustausch
+    // X25519MLKEM768 an (Schutz gegen "harvest now, decrypt later"), sonst X25519.
+    // Muss vor dem ersten HTTP-Client laufen; ein Fehler heisst nur "schon installiert".
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
