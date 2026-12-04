@@ -13,6 +13,7 @@ pub mod identity;
 pub mod keys;
 pub mod nrz;
 pub mod ratelimit;
+pub mod tls;
 pub mod util;
 pub mod web;
 
@@ -46,6 +47,7 @@ pub async fn build(cfg: Config) -> anyhow_like::Result<Router> {
     db.migrate().await?;
     restrict_permissions(&cfg.data_dir);
     let web = web::WebAssets::load(cfg.web_dir.clone());
+    tls::install_pq_provider();
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))

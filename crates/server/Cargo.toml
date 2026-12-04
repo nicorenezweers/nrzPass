@@ -33,7 +33,10 @@ chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+# TLS mit aws-lc-rs statt ring: hybrider Post-Quanten-Schluesselaustausch X25519MLKEM768
+# (siehe `tls::install_pq_provider`).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream"] }
+rustls = { version = "0.23.27", default-features = false, features = ["std", "tls12", "logging", "aws_lc_rs", "prefer-post-quantum"] }
 futures-util = { version = "0.3", default-features = false }
 rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
