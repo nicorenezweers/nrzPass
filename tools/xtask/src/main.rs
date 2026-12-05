@@ -10,7 +10,7 @@
 //! cargo xtask umbrel <version> [notiz] alles bauen, Zweig `umbrel` + Tag `umbrel-<version>` pushen
 //! ```
 //!
-//! Umgebung: `SKIP_WEB=1` (extension), `SKIP_MAC=1`, `SKIP_EXTENSION=1`, `REMOTE`, `NOTES` (umbrel),
+//! Umgebung: `SKIP_WEB=1` (extension), `SKIP_MAC=1`, `SKIP_BAR=1`, `SKIP_EXTENSION=1`, `REMOTE`, `NOTES` (umbrel),
 //! `TRUNK_CACHE`, `WASM_BINDGEN`, `WASM_OPT`, `NRZPASS_SIGNING_KEY`, `TAURI_SIGNING_PRIVATE_KEY`.
 
 mod extension;

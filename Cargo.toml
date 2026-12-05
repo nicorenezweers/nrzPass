@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/server", "crates/web", "crates/desktop", "crates/extension", "crates/apple-ffi", "tools/xtask"]
+members = ["crates/core", "crates/server", "crates/web", "crates/desktop", "crates/extension", "crates/apple-ffi", "crates/bar", "tools/xtask"]
 default-members = ["crates/core", "crates/server"]
 
 [workspace.package]
-version = "1.1.2"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 publish = false

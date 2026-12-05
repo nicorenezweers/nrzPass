@@ -14,12 +14,17 @@ use std::process::Command;
 /// Die Listener muessen synchron registriert werden, damit ein geweckter Service Worker keine
 /// Nachricht verpasst; sie warten auf das WASM und geben dann an Rust weiter.
 const BACKGROUND_JS: &str = r#"import init, * as nrz from './bg/nrzpass_bg.js';
+import { initNative } from './native.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const ready = init({ module_or_path: api.runtime.getURL('bg/nrzpass_bg_bg.wasm') }).then(() => nrz.bg_init());
+let native = { handle: (_m, _s, wasm) => wasm(_m) };
+try { native = initNative(api); } catch (_) { /* ohne native Anbindung weiter */ }
 
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  ready.then(() => nrz.bg_message(msg, sender)).then(sendResponse, (e) => sendResponse({ error: String(e) }));
+  // Mit nrzPass Bar (nativ, Touch ID) wenn erreichbar und angemeldet, sonst unveraendert der WASM-Pfad
+  const wasm = (m) => ready.then(() => nrz.bg_message(m, sender));
+  native.handle(msg, sender, wasm).then(sendResponse, (e) => sendResponse({ error: String(e) }));
   return true;
 });
 api.alarms.onAlarm.addListener((alarm) => { ready.then(() => nrz.bg_alarm(alarm.name)); });
@@ -123,6 +128,7 @@ fn assemble(out: &Path, work: &Path, target: &str, version: &str) -> Result<()> 
     fs::write(dst.join("background.js"), BACKGROUND_JS)?;
     fs::write(dst.join("content.js"), CONTENT_JS)?;
     fs::copy("extension/webauthn.js", dst.join("webauthn.js"))?;
+    fs::copy("extension/native.js", dst.join("native.js"))?;
     copy_dir(Path::new("extension/icons"), &dst.join("icons"), &[])?;
     copy_dir(&work.join("content"), &dst.join("content"), &[])?;
     copy_dir(&work.join("background"), &dst.join("bg"), &[])?;
@@ -135,6 +141,8 @@ fn assemble(out: &Path, work: &Path, target: &str, version: &str) -> Result<()> 
     } else {
         m["background"] = json!({ "service_worker": "background.js", "type": "module" });
         m["minimum_chrome_version"] = json!("116");
+        // Fester oeffentlicher Schluessel -> stabile Erweiterungs-ID (docs/native-protocol.md, "Erweiterungs-ID")
+        m["key"] = json!(fs::read_to_string("extension/chrome-key.pub")?.trim());
     }
     fs::write(dst.join("manifest.json"), serde_json::to_string_pretty(&m)? + "\n")?;
 

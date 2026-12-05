@@ -222,3 +222,55 @@ fn tokens_rotated() {
     assert_eq!(t["refresh"], "r2");
     assert_eq!(t["supersedes"][0], shared::token_hash("r1"));
 }
+
+#[test]
+fn login_and_build_vault() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Prelogin: Server-Antwort pruefen, zu schwache Vorgaben ablehnen
+    let k = call("prelogin", json!({"Kdf": 0, "KdfIterations": 100000}));
+    assert_eq!(k["kdf"], 0);
+    assert_eq!(k["kdfIterations"], 100000);
+    assert_eq!(fail("prelogin", json!({"kdf": 0, "kdfIterations": 1000}))["kind"], "security");
+
+    // Konto wie auf dem Server
+    let acc = nrzpass_core::crypto::make_account("geheimes-passwort", "Nico@Example.com ", nrzpass_core::Kdf::Pbkdf2 { iterations: 100_000 }, false).unwrap();
+    let kdf = json!({"kdf": 0, "kdfIterations": 100000});
+    let mut req = json!({"password": "geheimes-passwort", "email": "Nico@Example.com "});
+    req.as_object_mut().unwrap().extend(kdf.as_object().unwrap().clone());
+    let h = call("loginHash", req.clone());
+    assert_eq!(h["hash"], acc.master_password_hash);
+
+    let keys = KeyRing::new(acc.user_key.clone());
+    let mut sync = sync(&keys);
+    sync["profile"]["key"] = json!(acc.protected_user_key);
+    let mut b = json!({"server": "https://pass.example.ch/", "email": "nico@example.com", "deviceId": "dev", "password": "geheimes-passwort", "sync": sync});
+    b.as_object_mut().unwrap().extend(kdf.as_object().unwrap().clone());
+    let out = call("buildVault", b.clone());
+    assert_eq!(out["items"], 2);
+    assert_eq!(out["vault"]["server"], "https://pass.example.ch");
+    assert_eq!(out["identities"]["passwords"][0]["record"], "c-login");
+    let wrap = out["wrapKey"].as_str().unwrap().to_string();
+    call("open", json!({"vault": out["vault"].to_string(), "wrapKey": wrap}));
+
+    // Neuer Abgleich bei offener Sitzung, Wrap-Key bleibt
+    let up = call("updateVault", json!({"sync": sync, "wrapKey": wrap}));
+    assert_eq!(up["wrapKey"], json!(wrap));
+    assert_eq!(up["items"], 2);
+    assert_eq!(call("status", json!({}))["open"], true);
+    call("close", json!({}));
+    assert_eq!(fail("updateVault", json!({"sync": sync, "wrapKey": wrap}))["kind"], "locked");
+
+    // Mit "path" schreibt Rust die Datei selbst
+    let dir = std::env::temp_dir().join(format!("nrzpass-ffi-login-{}", std::process::id()));
+    let path = dir.join("nrzPass/vault.json");
+    b["path"] = json!(path.to_str().unwrap());
+    let out = call("buildVault", b.clone());
+    assert!(out.get("vault").is_none());
+    call("open", json!({"vaultPath": path.to_str().unwrap(), "wrapKey": out["wrapKey"]}));
+    call("close", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Falsches Passwort
+    b["password"] = json!("falsch");
+    assert_eq!(fail("buildVault", b)["kind"], "invalid");
+}

@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-apple-ffi"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "nrzpass-core",
@@ -3967,8 +3967,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nrzpass-bar"
+version = "1.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "dispatch2",
+ "libc",
+ "nrzpass-apple-ffi",
+ "nrzpass-core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-local-authentication",
+ "reqwest 0.12.28",
+ "rustls",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "nrzpass-core"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "aes",
  "argon2",
@@ -3995,7 +4020,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-desktop"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "block2",
  "nrzpass-apple-ffi",
@@ -4019,7 +4044,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-extension"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "js-sys",
  "nrzpass-core",
@@ -4033,7 +4058,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-server"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -4063,7 +4088,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-web"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "console_error_panic_hook",
  "gloo-timers",
@@ -4298,6 +4323,17 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -5349,6 +5385,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -8851,7 +8888,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "serde_json",
 ]

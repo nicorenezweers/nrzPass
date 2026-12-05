@@ -11,6 +11,7 @@
 //! Binaerfelder in Antworten sind base64 (Standard, mit Auffuellung), Eingaben duerfen base64
 //! oder base64url sein.
 
+pub mod account;
 pub mod session;
 pub mod shared;
 
@@ -111,6 +112,27 @@ fn run(method: &str, input: &Value) -> Result<Value, Error> {
         }
         // Token-Verwaltung (Schluesselbund-Inhalt, siehe shared::SharedTokens)
         // {"tokens": {...}, "accessToken": "...", "refreshToken": "...", "expiresIn": 3600}
+        // Anmeldung (zustandslos): Prelogin-Antwort pruefen -> KDF-Angaben
+        "prelogin" => to(account::prelogin(input)),
+        // {"password","email","kdf","kdfIterations","kdfMemory"?,"kdfParallelism"?} -> {"hash"}
+        "loginHash" => {
+            let req = arg(input)?;
+            to(account::login_hash(&req).map(|h| json!({ "hash": h })))
+        }
+        // {"server","email","deviceId","password",<KDF>,"protectedKey"?,"sync"} -> {vault,wrapKey,identities,items}
+        "buildVault" => {
+            let req = arg(input)?;
+            to(account::build_vault(&req))
+        }
+        // {"sync","wrapKey"} (Sitzung offen) -> wie buildVault, Wrap-Key bleibt
+        "updateVault" => {
+            let req: account::UpdateVaultRequest = arg(input)?;
+            let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+            let old = guard.as_ref().ok_or_else(|| Error::new("locked", "nrzPass ist gesperrt"))?;
+            let (session, out) = account::update_vault(old, &req)?;
+            *guard = Some(session);
+            to(Ok(out))
+        }
         "tokensRotated" => {
             let mut t: shared::SharedTokens = arg(input.get("tokens").unwrap_or(&Value::Null))?;
             t.rotated(
@@ -215,6 +237,18 @@ ffi_fn!(
 ffi_fn!(
     /// Antwort des Servers in den Zwischenspeicher uebernehmen: `{"cipher","replaces"?}`.
     nrz_store_cipher => "storeCipher");
+ffi_fn!(
+    /// Prelogin-Antwort des Servers pruefen: Antwort von `/identity/accounts/prelogin`.
+    nrz_prelogin => "prelogin");
+ffi_fn!(
+    /// Master-Passwort-Hash: `{"password","email","kdf","kdfIterations",...}`.
+    nrz_login_hash => "loginHash");
+ffi_fn!(
+    /// `vault.json` + Wrap-Key nach Anmeldung und Sync: `{"server","email","deviceId","password",<KDF>,"sync"}`.
+    nrz_build_vault => "buildVault");
+ffi_fn!(
+    /// Neuer Abgleich bei offener Sitzung: `{"sync","wrapKey"}`.
+    nrz_update_vault => "updateVault");
 ffi_fn!(
     /// Neue Tokens nach `/identity/connect/token` eintragen: `{"tokens","accessToken","refreshToken","expiresIn"}`.
     nrz_tokens_rotated => "tokensRotated");

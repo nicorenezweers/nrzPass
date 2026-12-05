@@ -98,6 +98,12 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
     if !flag("SKIP_EXTENSION") {
         crate::extension::build(true)?;
     }
+    if !flag("SKIP_BAR") {
+        let st = Command::new("sh").arg("scripts/build-bar.sh").status()?;
+        if !st.success() {
+            return Err("scripts/build-bar.sh fehlgeschlagen".into());
+        }
+    }
 
     let out = PathBuf::from(format!("dist/umbrel/{version}"));
     let _ = fs::remove_dir_all(&out);
@@ -109,6 +115,7 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
     }
     let downloads = [
         ("dist/mac", "", "-macOS.dmg", "nrzPass-macOS.dmg"),
+        ("dist/bar", "nrzPass-Bar-", "-macOS.zip", "nrzPass-Bar-macOS.zip"),
         ("dist/extension", "nrzPass-chrome-", ".zip", "nrzPass-chrome.zip"),
         ("dist/extension", "nrzPass-firefox-", ".zip", "nrzPass-firefox.zip"),
     ];
@@ -137,6 +144,7 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
             "chrome": format!("{raw}/downloads/nrzPass-chrome.zip"),
             "firefox": format!("{raw}/downloads/nrzPass-firefox.zip"),
             "mac": format!("{raw}/downloads/nrzPass-macOS.dmg"),
+            "bar": format!("{raw}/downloads/nrzPass-Bar-macOS.zip"),
         },
     });
     fs::write(out.join("update.json"), serde_json::to_string_pretty(&update)? + "\n")?;
@@ -178,6 +186,7 @@ Quellcode liegt auf `main`.
 |---|---|
 | `nrzpass-<arch>.gz` | Server mit eingebettetem Web-Tresor, amd64/arm64 (glibc) |
 | `downloads/nrzPass-macOS.dmg` | macOS-App (Tauri, Universal) |
+| `downloads/nrzPass-Bar-macOS.zip` | nrzPass Bar: Menüleisten-App mit Touch ID für die Browser-Erweiterung |
 | `downloads/nrzPass-chrome.zip` | Browser-Erweiterung für Chrome, Edge, Brave, Arc |
 | `downloads/nrzPass-firefox.zip` | Browser-Erweiterung für Firefox |
 | `updates/nrzPass.app.tar.gz` (+ `.sig`) | signiertes Update-Paket der macOS-App |
