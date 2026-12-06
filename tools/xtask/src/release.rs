@@ -115,7 +115,7 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
     }
     let downloads = [
         ("dist/mac", "", "-macOS.dmg", "nrzPass-macOS.dmg"),
-        ("dist/bar", "nrzPass-Bar-", "-macOS.zip", "nrzPass-Bar-macOS.zip"),
+        ("dist/bar", "nrzPass-Bar-", "-macOS.dmg", "nrzPass-Bar-macOS.dmg"),
         ("dist/extension", "nrzPass-chrome-", ".zip", "nrzPass-chrome.zip"),
         ("dist/extension", "nrzPass-firefox-", ".zip", "nrzPass-firefox.zip"),
     ];
@@ -144,7 +144,7 @@ pub fn umbrel(version: &str, notes: &str) -> Result<()> {
             "chrome": format!("{raw}/downloads/nrzPass-chrome.zip"),
             "firefox": format!("{raw}/downloads/nrzPass-firefox.zip"),
             "mac": format!("{raw}/downloads/nrzPass-macOS.dmg"),
-            "bar": format!("{raw}/downloads/nrzPass-Bar-macOS.zip"),
+            "bar": format!("{raw}/downloads/nrzPass-Bar-macOS.dmg"),
         },
     });
     fs::write(out.join("update.json"), serde_json::to_string_pretty(&update)? + "\n")?;
@@ -186,7 +186,7 @@ Quellcode liegt auf `main`.
 |---|---|
 | `nrzpass-<arch>.gz` | Server mit eingebettetem Web-Tresor, amd64/arm64 (glibc) |
 | `downloads/nrzPass-macOS.dmg` | macOS-App (Tauri, Universal) |
-| `downloads/nrzPass-Bar-macOS.zip` | nrzPass Bar: Menüleisten-App mit Touch ID für die Browser-Erweiterung |
+| `downloads/nrzPass-Bar-macOS.dmg` | nrzPass Bar: Menüleisten-App mit Touch ID für die Browser-Erweiterung |
 | `downloads/nrzPass-chrome.zip` | Browser-Erweiterung für Chrome, Edge, Brave, Arc |
 | `downloads/nrzPass-firefox.zip` | Browser-Erweiterung für Firefox |
 | `updates/nrzPass.app.tar.gz` (+ `.sig`) | signiertes Update-Paket der macOS-App |
