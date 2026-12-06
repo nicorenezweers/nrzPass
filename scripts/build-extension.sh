@@ -67,13 +67,13 @@ html = re.sub(r'\s*<link rel="manifest"[^>]*>', "", html)
 open(html_out, "w", encoding="utf-8").write(html)
 PY
   rm -f "$dst/site.webmanifest"
-  cp extension/content.js extension/background.js "$dst/"
+  cp extension/content.js extension/background.js extension/native.js "$dst/"
   cp extension/icons/*.png "$dst/icons/"
   cp "$work/content/"* "$dst/content/"
   cp "$work/background/"* "$dst/bg/"
-  python3 -I - "$target" "$version" extension/manifest.template.json "$dst/manifest.json" <<'PY'
+  python3 -I - "$target" "$version" extension/manifest.template.json "$dst/manifest.json" extension/chrome-key.pub <<'PY'
 import json, sys
-target, version, tpl, dst = sys.argv[1:5]
+target, version, tpl, dst, keyfile = sys.argv[1:6]
 m = json.loads(open(tpl, encoding="utf-8").read().replace("@VERSION@", version))
 if target == "firefox":
     m["background"] = {"scripts": ["background.js"], "type": "module"}
@@ -81,6 +81,8 @@ if target == "firefox":
 else:
     m["background"] = {"service_worker": "background.js", "type": "module"}
     m["minimum_chrome_version"] = "116"
+    # Fester oeffentlicher Schluessel -> stabile Erweiterungs-ID (docs/native-protocol.md, "Erweiterungs-ID")
+    m["key"] = open(keyfile, encoding="utf-8").read().strip()
 open(dst, "w", encoding="utf-8").write(json.dumps(m, indent=2, ensure_ascii=False) + "\n")
 PY
   (cd "$dst" && rm -f "../nrzPass-$target-$version.zip" && zip -qr -X "../nrzPass-$target-$version.zip" .)

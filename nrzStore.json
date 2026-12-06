@@ -3,7 +3,7 @@
   "app": "nrz-pass",
   "tagPrefix": "umbrel-",
   "package": "umbrel",
-  "releaseNotes": "Sicherheits-Updates: rsa 0.10 (Marvin-Angriff), cookie 0.18.3, url 2.5.9.",
+  "releaseNotes": "Neu: nrzPass Bar (Menüleisten-App für macOS) mit Touch ID als Tresor für die Browser-Erweiterung (Helium, Chrome, Brave), dazu iPhone-App mit AutoFill für Passwörter, Passkeys und Einmalcodes.",
   "manifest": {
     "tagline": "Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel",
     "icon": "http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png",

@@ -16,7 +16,7 @@
   "web_accessible_resources": [
     { "resources": ["content/nrzpass_content.js", "content/nrzpass_content_bg.wasm"], "matches": ["http://*/*", "https://*/*"] }
   ],
-  "permissions": ["storage", "tabs", "activeTab", "alarms", "clipboardWrite"],
+  "permissions": ["storage", "tabs", "activeTab", "alarms", "clipboardWrite", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   "commands": {
