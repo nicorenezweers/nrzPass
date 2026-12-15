@@ -14,4 +14,4 @@ Quellcode liegt auf `main`.
 | `update.json` | Update-Info für die Browser-Erweiterung |
 | `SHA256SUMS` | Prüfsummen |
 
-Stand: nrzPass 1.1.1, gebaut aus `2fc2ccc` mit `cargo xtask umbrel 1.1.1`.
+Stand: nrzPass 1.3.2, gebaut aus `41e0d07` (Server-Binaries mit KeePass-Tresoren, Auto-Migration, KeePass-Import und Bitwarden-iPhone-Fix).
