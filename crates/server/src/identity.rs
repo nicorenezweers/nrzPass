@@ -10,6 +10,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use base64::Engine;
 use nrzpass_core::api::{self, PreloginRequest, PreloginResponse, RegisterRequest};
 use nrzpass_core::crypto::{normalize_email, EncString, Kdf};
 use serde_json::{json, Value};
@@ -159,6 +161,33 @@ pub async fn register(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): 
     log_event(&mut u, "register", Some(&ip), None);
     st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({"object": "register", "captchaBypassToken": null})))
+}
+
+/// Access-Token als signiertes JWT. Die Bitwarden-Apps (iOS/Android) parsen das Access-Token
+/// als JWT und lesen daraus Kontoangaben (`sub`, `email`, `email_verified`, `name`, `premium`,
+/// `amr`, `exp`); ein opakes Zufallstoken laesst den Login in der App scheitern.
+fn jwt_access_token(st: &St, u: &UserData, now: i64) -> String {
+    let now_s = now / 1000;
+    let exp_s = (now + ACCESS_TTL_MS) / 1000;
+    let header = B64URL.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let payload = B64URL.encode(
+        json!({
+            "iss": "nrzPass",
+            "sub": u.id,
+            "email": u.email,
+            "email_verified": true,
+            "name": u.name.as_deref(),
+            "premium": true,
+            "amr": ["Application"],
+            "iat": now_s,
+            "nbf": now_s,
+            "exp": exp_s
+        })
+        .to_string(),
+    );
+    let signing_input = format!("{header}.{payload}");
+    let sig = B64URL.encode(st.keys.jwt_sign(signing_input.as_bytes()));
+    format!("{signing_input}.{sig}")
 }
 
 /// Antwort fuer erfolgreiche Anmeldung (inkl. `masterPasswordUnlock` fuer aktuelle Bitwarden-Clients).
@@ -333,7 +362,7 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
         u.totp_last_step = step;
     }
 
-    let access = random_token();
+    let access = jwt_access_token(st, &u, now);
     let refresh = random_token();
     let device_id = match existing {
         Some(i) => {
@@ -418,7 +447,7 @@ async fn refresh_grant(st: &St, refresh: &str) -> Result<Response, ApiError> {
         let _ = st.store.put(&u).await;
         return Err(ApiError::grant("Die Sitzung ist abgelaufen – bitte neu anmelden."));
     }
-    let access = random_token();
+    let access = jwt_access_token(&st, &u, now);
     let new_refresh = random_token();
     u.old_refresh.push(OldRefresh { hash: h, device_id: device_id.clone(), expires: now + REFRESH_TTL_MS });
     if let Some(d) = u.devices.iter_mut().find(|d| d.id == device_id) {

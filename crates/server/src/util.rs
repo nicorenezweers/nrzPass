@@ -60,7 +60,10 @@ pub async fn bw_config() -> Json<Value> {
     Json(json!({
         "version": SERVER_VERSION,
         "gitHash": "nrzpass",
-        "server": {"name": "nrzPass", "url": "https://nrzgit/nicorenezweers/nrzPass"},
+        // Wie der offizielle Bitwarden-Server: null. Clients behandeln Server nur dann
+        // als offiziell und zeigen bei Loginfehlern die echte Meldung statt
+        // "This is not a recognized Bitwarden server".
+        "server": null,
         "environment": {"vault": null, "api": null, "identity": null, "notifications": null, "sso": null},
         "featureStates": {},
         "object": "config"

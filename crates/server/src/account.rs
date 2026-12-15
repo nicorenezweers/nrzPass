@@ -22,17 +22,21 @@ fn profile_json(u: &UserData) -> Value {
         "emailVerified": true,
         "premium": true,
         "premiumFromOrganization": false,
+        "premiumTrialEndDate": null,
         "masterPasswordHint": u.hint,
         "culture": "de-DE",
         "twoFactorEnabled": u.totp_secret.is_some(),
         "key": u.akey,
         "privateKey": u.private_key,
+        "accountKeys": null,
         "securityStamp": u.security_stamp,
         "forcePasswordReset": false,
         "usesKeyConnector": false,
         "avatarColor": null,
         "creationDate": iso(u.created_ms),
+        "verifyDevices": false,
         "organizations": [],
+        "organizationsNew": [],
         "providers": [],
         "providerOrganizations": [],
         "userDecryptionOptions": {
@@ -72,8 +76,24 @@ pub async fn sync(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
         "ciphers": ciphers,
         "collections": [],
         "policies": [],
+        "policiesNew": [],
         "sends": [],
         "domains": null,
+        // Aktuelle Bitwarden-Clients (2026.x) lesen die Entschluesselungsdaten aus
+        // /sync (userDecryption.masterPasswordUnlock) statt aus dem Profil.
+        "userDecryption": {
+            "masterPasswordUnlock": {
+                "kdf": {
+                    "kdfType": u.kdf,
+                    "iterations": u.kdf_iter,
+                    "memory": u.kdf_mem,
+                    "parallelism": u.kdf_par
+                },
+                "masterKeyEncryptedUserKey": u.akey,
+                "salt": u.email
+            },
+            "v2UpgradeToken": null
+        },
         "object": "sync"
     })))
 }

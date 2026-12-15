@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 pub struct ServerKeys {
     db: Zeroizing<[u8; 32]>,
     secrets: Zeroizing<[u8; 32]>,
+    jwt: Zeroizing<[u8; 32]>,
 }
 
 fn hkdf32(ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
@@ -38,7 +39,8 @@ impl ServerKeys {
         if let Some(k) = cfg.db_key.as_deref() {
             let db = Zeroizing::new(parse_hex32(k).ok_or("NRZPASS_DB_KEY muss 64 Hex-Zeichen haben")?);
             let secrets = hkdf32(db.as_ref(), b"nrzpass-secrets-v1");
-            return Ok(ServerKeys { db, secrets });
+            let jwt = hkdf32(db.as_ref(), b"nrzpass-jwt-v1");
+            return Ok(ServerKeys { db, secrets, jwt });
         }
         let master: Zeroizing<Vec<u8>> = if let Some(seed) = cfg.seed.as_deref() {
             Zeroizing::new(seed.as_bytes().to_vec())
@@ -60,7 +62,22 @@ impl ServerKeys {
                 }
             }
         };
-        Ok(ServerKeys { db: hkdf32(&master, b"nrzpass-db-v1"), secrets: hkdf32(&master, b"nrzpass-secrets-v1") })
+        Ok(ServerKeys {
+            db: hkdf32(&master, b"nrzpass-db-v1"),
+            secrets: hkdf32(&master, b"nrzpass-secrets-v1"),
+            jwt: hkdf32(&master, b"nrzpass-jwt-v1"),
+        })
+    }
+
+    /// Signiert Daten mit dem Server-JWT-Schluessel (HMAC-SHA256).
+    pub fn jwt_sign(&self, data: &[u8]) -> [u8; 32] {
+        use hkdf::hmac::{Hmac, Mac};
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.jwt.as_ref()).expect("JWT-Schluessel");
+        mac.update(data);
+        let out = mac.finalize().into_bytes();
+        let mut sig = [0u8; 32];
+        sig.copy_from_slice(&out);
+        sig
     }
 
     pub fn db_key_hex(&self) -> Zeroizing<String> {

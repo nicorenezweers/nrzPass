@@ -162,6 +162,26 @@ async fn full_flow() {
     assert_eq!(s, 200, "{tok}");
     let parsed: api::TokenResponse = api::from_value_lenient(tok.clone()).unwrap();
     let access = parsed.access_token.clone();
+    // Bitwarden-Apps (iOS/Android) parsen das Access-Token als JWT und brauchen diese Claims.
+    let jwt_parts: Vec<&str> = access.split('.').collect();
+    assert_eq!(jwt_parts.len(), 3, "Access-Token muss ein JWT sein: {access}");
+    {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+        use base64::Engine;
+        let payload: Value = serde_json::from_slice(&B64URL.decode(jwt_parts[1]).unwrap()).unwrap();
+        assert_eq!(payload["email"], "nico@example.ch");
+        assert_eq!(payload["email_verified"], true);
+        assert_eq!(payload["premium"], true);
+        assert_eq!(payload["amr"], json!(["Application"]));
+        assert!(payload["sub"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(payload["exp"].as_i64().is_some_and(|e| e as u64 > now()));
+        assert_eq!(payload["name"], "Nico");
+    }
+    // /api/config meldet server: null wie der offizielle Bitwarden-Server; sonst maskieren
+    // die Apps jeden Loginfehler als "not a recognized Bitwarden server".
+    let (s, cfg) = t.get("/api/config", None).await;
+    assert_eq!(s, 200);
+    assert!(cfg["server"].is_null(), "config.server muss null sein: {cfg}");
     // Aktuelle Bitwarden-Clients (u. a. iOS 2026.x) brauchen masterPasswordUnlock im Token
     assert_eq!(tok["UserDecryptionOptions"]["hasMasterPassword"], true);
     let mpu = &tok["UserDecryptionOptions"]["masterPasswordUnlock"];
@@ -213,6 +233,13 @@ async fn full_flow() {
     // Sync + Entschluesseln
     let (s, sync) = t.get("/api/sync", Some(&access)).await;
     assert_eq!(s, 200);
+    // Aktuelle Clients (2026.x) lesen die Entschluesselungsdaten aus /sync.
+    assert_eq!(
+        sync["userDecryption"]["masterPasswordUnlock"]["masterKeyEncryptedUserKey"],
+        parsed.key.as_deref().unwrap()
+    );
+    assert_eq!(sync["userDecryption"]["masterPasswordUnlock"]["salt"], "nico@example.ch");
+    assert_eq!(sync["userDecryption"]["masterPasswordUnlock"]["kdf"]["kdfType"], 1);
     let sync: api::SyncResponse = api::from_value_lenient(sync).unwrap();
     assert_eq!(sync.profile.email, "nico@example.ch");
     assert_eq!(sync.ciphers.len(), 1);

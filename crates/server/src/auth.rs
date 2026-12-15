@@ -88,7 +88,7 @@ impl FromRequestParts<St> for Auth {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
             .map(str::trim)
-            .filter(|t| !t.is_empty() && t.len() <= 200)
+            .filter(|t| !t.is_empty() && t.len() <= 4096)
             .ok_or_else(ApiError::unauthorized)?;
         let Some((user_id, device_id, expires)) = st.store.by_token_hash(&token_hash(token)).await else {
             return Err(ApiError::unauthorized());
