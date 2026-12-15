@@ -14,4 +14,4 @@ Quellcode liegt auf `main`.
 | `update.json` | Update-Info für die Browser-Erweiterung |
 | `SHA256SUMS` | Prüfsummen |
 
-Stand: nrzPass 1.3.2, gebaut aus `41e0d07` (Server-Binaries mit KeePass-Tresoren, Auto-Migration, KeePass-Import und Bitwarden-iPhone-Fix).
+Stand: nrzPass 1.3.3, gebaut aus \`8ce5c7c\` (Bitwarden-App-Login repariert: JWT-Access-Token, config server null, sync userDecryption).
