@@ -3,7 +3,7 @@
   "app": "nrz-pass",
   "tagPrefix": "umbrel-",
   "package": "umbrel",
-  "releaseNotes": "Neu: nrzPass Bar (Menüleisten-App für macOS) mit Touch ID als Tresor für die Browser-Erweiterung (Helium, Chrome, Brave), dazu iPhone-App mit AutoFill für Passwörter, Passkeys und Einmalcodes.",
+  "releaseNotes": "Tresore liegen jetzt pro Benutzer als echte KeePass-KDBX-4-Datei statt in einer SQL-Datenbank (automatische Migration beim ersten Login), KeePass-Import (.kdbx) im Web-Tresor, vollstaendige Bitwarden-Client-Unterstuetzung inkl. iPhone-App (masterPasswordUnlock), Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).",
   "manifest": {
     "tagline": "Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel",
     "icon": "http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png",

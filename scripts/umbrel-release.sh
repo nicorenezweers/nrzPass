@@ -58,7 +58,12 @@ NOTES="$notes" VERSION="$version" DATE="$date" RAW="$raw" python3 -c 'import jso
 print(json.dumps({"version": e["VERSION"], "notes": e["NOTES"], "date": e["DATE"], "downloads": {
   "chrome": r + "/downloads/nrzPass-chrome.zip", "firefox": r + "/downloads/nrzPass-firefox.zip",
   "mac": r + "/downloads/nrzPass-macOS.dmg"}}, indent=2, ensure_ascii=False))' > "$out/update.json"
-(cd "$out" && shasum -a 256 nrzpass-amd64.gz nrzpass-arm64.gz downloads/* updates/* > SHA256SUMS)
+# Nur vorhandene Dateien pruefen (Teil-Release ohne macOS-App/Erweiterungen ist moeglich).
+(cd "$out" && {
+  shasum -a 256 nrzpass-*.gz
+  if [ -d downloads ] && [ -n "$(ls -A downloads 2>/dev/null)" ]; then shasum -a 256 downloads/*; fi
+  if [ -d updates ] && [ -n "$(ls -A updates 2>/dev/null)" ]; then shasum -a 256 updates/*; fi
+} > SHA256SUMS)
 
 echo "==> Zweig umbrel, Tag $tag"
 worktree="$(mktemp -d -t nrzpass-umbrel.XXXXXX)"
