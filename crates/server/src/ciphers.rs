@@ -1,29 +1,28 @@
-//! Eintraege (Ciphers) und Ordner. Der Server speichert nur, was der Client verschluesselt schickt.
+//! Eintraege (Ciphers) und Ordner. Der Server speichert nur, was der Client verschluesselt schickt –
+//! jetzt in der KDBX-Datei des Benutzers statt in einer SQL-Datenbank.
 
 use crate::account::bump_revision;
 use crate::auth::Auth;
-use crate::db::{self, int, opt_int, opt_text, text};
 use crate::error::{ApiError, ApiResult};
 use crate::identity::is_enc;
 use crate::util::{iso, new_id, now_ms, parse_iso_ms, valid_id};
-use crate::{p, St};
+use crate::vaultfile::{CipherRow, FolderRow, VaultData};
+use crate::St;
 use axum::extract::{Path, State};
 use axum::Json;
 use nrzpass_core::api::{self, ImportRequest};
 use serde_json::{json, Map, Value};
 
-pub const CIPHER_COLS: &str = "id, folder_id, ctype, favorite, data, created_ms, revision_ms, deleted_ms";
-
 /// Gespeicherten Eintrag in das Bitwarden-Format `cipherDetails` umwandeln.
-pub fn cipher_json(r: &db::Row) -> Value {
-    let mut m: Map<String, Value> = serde_json::from_str(&text(&r[4])).unwrap_or_default();
-    m.insert("id".into(), json!(text(&r[0])));
-    m.insert("folderId".into(), json!(opt_text(&r[1])));
-    m.insert("type".into(), json!(int(&r[2])));
-    m.insert("favorite".into(), json!(int(&r[3]) != 0));
-    m.insert("creationDate".into(), json!(iso(int(&r[5]))));
-    m.insert("revisionDate".into(), json!(iso(int(&r[6]))));
-    m.insert("deletedDate".into(), json!(opt_int(&r[7]).map(iso)));
+pub fn cipher_json(r: &CipherRow) -> Value {
+    let mut m: Map<String, Value> = serde_json::from_str(&r.data).unwrap_or_default();
+    m.insert("id".into(), json!(r.id));
+    m.insert("folderId".into(), json!(r.folder_id));
+    m.insert("type".into(), json!(r.ctype));
+    m.insert("favorite".into(), json!(r.favorite != 0));
+    m.insert("creationDate".into(), json!(iso(r.created_ms)));
+    m.insert("revisionDate".into(), json!(iso(r.revision_ms)));
+    m.insert("deletedDate".into(), json!(r.deleted_ms.map(iso)));
     m.insert("organizationId".into(), Value::Null);
     m.insert("organizationUseTotp".into(), json!(false));
     m.insert("edit".into(), json!(true));
@@ -38,8 +37,8 @@ pub fn cipher_json(r: &db::Row) -> Value {
     Value::Object(m)
 }
 
-pub fn folder_json(r: &db::Row) -> Value {
-    json!({"id": text(&r[0]), "name": text(&r[1]), "revisionDate": iso(int(&r[2])), "object": "folder"})
+pub fn folder_json(r: &FolderRow) -> Value {
+    json!({"id": r.id, "name": r.name, "revisionDate": iso(r.revision_ms), "object": "folder"})
 }
 
 /// Prueft, ob ein Feld (falls gesetzt) ein gueltiger EncString ist.
@@ -136,45 +135,57 @@ fn parse_cipher(body: Value) -> ApiResult<CipherIn> {
     Ok(CipherIn { ctype, folder_id, favorite, data, last_known })
 }
 
-async fn check_folder(c: &turso::Connection, user_id: &str, folder: &Option<String>) -> ApiResult<()> {
+fn check_folder(v: &VaultData, folder: &Option<String>) -> ApiResult<()> {
     if let Some(f) = folder {
-        if !valid_id(f)
-            || db::query_one(c, "SELECT id FROM folders WHERE id = ?1 AND user_id = ?2", p![f.as_str(), user_id]).await?.is_none()
-        {
+        if !valid_id(f) || !v.folders.iter().any(|x| x.id == *f) {
             return Err(ApiError::bad("Ordner nicht gefunden."));
         }
     }
     Ok(())
 }
 
-async fn load_cipher(c: &turso::Connection, user_id: &str, id: &str) -> ApiResult<db::Row> {
+fn find_cipher<'a>(v: &'a VaultData, id: &str) -> ApiResult<&'a CipherRow> {
     if !valid_id(id) {
         return Err(ApiError::not_found());
     }
-    db::query_one(c, &format!("SELECT {CIPHER_COLS} FROM ciphers WHERE id = ?1 AND user_id = ?2"), p![id, user_id])
-        .await?
-        .ok_or_else(ApiError::not_found)
+    v.ciphers.iter().find(|c| c.id == id).ok_or_else(ApiError::not_found)
 }
 
-async fn insert_cipher(c: &turso::Connection, user_id: &str, ci: &CipherIn) -> ApiResult<String> {
-    let id = new_id();
-    let now = now_ms();
-    db::exec(
-        c,
-        "INSERT INTO ciphers (id, user_id, folder_id, ctype, favorite, data, created_ms, revision_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        p![id.as_str(), user_id, ci.folder_id.clone(), ci.ctype, ci.favorite as i64, ci.data.as_str(), now, now],
-    )
-    .await?;
-    Ok(id)
+fn find_cipher_mut<'a>(v: &'a mut VaultData, id: &str) -> ApiResult<&'a mut CipherRow> {
+    if !valid_id(id) {
+        return Err(ApiError::not_found());
+    }
+    v.ciphers.iter_mut().find(|c| c.id == id).ok_or_else(ApiError::not_found)
+}
+
+fn row_from(ci: &CipherIn, id: String, now: i64) -> CipherRow {
+    CipherRow {
+        id,
+        folder_id: ci.folder_id.clone(),
+        ctype: ci.ctype,
+        favorite: ci.favorite as i64,
+        data: ci.data.clone(),
+        created_ms: now,
+        revision_ms: now,
+        deleted_ms: None,
+    }
 }
 
 pub async fn create(State(st): State<St>, a: Auth, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let ci = parse_cipher(body)?;
-    let c = st.db.lock().await;
-    check_folder(&c, &a.user_id, &ci.folder_id).await?;
-    let id = insert_cipher(&c, &a.user_id, &ci).await?;
-    bump_revision(&c, &a.user_id).await?;
-    Ok(Json(cipher_json(&load_cipher(&c, &a.user_id, &id).await?)))
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    check_folder(&v, &ci.folder_id)?;
+    let id = new_id();
+    let now = now_ms();
+    let row = row_from(&ci, id.clone(), now);
+    let out = cipher_json(&row);
+    v.ciphers.push(row);
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(out))
 }
 
 pub async fn create_with_collections(st: State<St>, a: Auth, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
@@ -184,60 +195,85 @@ pub async fn create_with_collections(st: State<St>, a: Auth, Json(body): Json<Va
 }
 
 pub async fn get_one(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    Ok(Json(cipher_json(&load_cipher(&c, &a.user_id, &id).await?)))
+    let _gate = st.store.vault_gate().await;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (_key, v) = st.open_vault(&u).await?;
+    Ok(Json(cipher_json(find_cipher(&v, &id)?)))
 }
 
 pub async fn update(State(st): State<St>, a: Auth, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let ci = parse_cipher(body)?;
-    let c = st.db.lock().await;
-    let old = load_cipher(&c, &a.user_id, &id).await?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    let old = find_cipher(&v, &id)?;
     // Konflikt: Eintrag wurde inzwischen auf einem anderen Geraet geaendert (1 s Toleranz)
     if let Some(known) = ci.last_known {
-        if int(&old[6]) - known > 1000 {
+        if old.revision_ms - known > 1000 {
             return Err(ApiError::bad(
                 "Der Eintrag wurde inzwischen auf einem anderen Geraet geaendert. Bitte synchronisieren und erneut bearbeiten.",
             ));
         }
     }
-    check_folder(&c, &a.user_id, &ci.folder_id).await?;
-    db::exec(
-        &c,
-        "UPDATE ciphers SET folder_id = ?1, ctype = ?2, favorite = ?3, data = ?4, revision_ms = ?5 WHERE id = ?6 AND user_id = ?7",
-        p![ci.folder_id.clone(), ci.ctype, ci.favorite as i64, ci.data.as_str(), now_ms(), id.as_str(), a.user_id.as_str()],
-    )
-    .await?;
-    bump_revision(&c, &a.user_id).await?;
-    Ok(Json(cipher_json(&load_cipher(&c, &a.user_id, &id).await?)))
+    check_folder(&v, &ci.folder_id)?;
+    let now = now_ms();
+    let row = {
+        let c = find_cipher_mut(&mut v, &id)?;
+        c.folder_id = ci.folder_id;
+        c.ctype = ci.ctype;
+        c.favorite = ci.favorite as i64;
+        c.data = ci.data;
+        c.revision_ms = now;
+        c.clone()
+    };
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(cipher_json(&row)))
 }
 
 pub async fn soft_delete(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    load_cipher(&c, &a.user_id, &id).await?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
     let now = now_ms();
-    db::exec(&c, "UPDATE ciphers SET deleted_ms = ?1, revision_ms = ?1 WHERE id = ?2 AND user_id = ?3", p![now, id.as_str(), a.user_id.as_str()]).await?;
-    bump_revision(&c, &a.user_id).await?;
+    {
+        let c = find_cipher_mut(&mut v, &id)?;
+        c.deleted_ms = Some(now);
+        c.revision_ms = now;
+    }
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 
 pub async fn restore(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    load_cipher(&c, &a.user_id, &id).await?;
-    db::exec(
-        &c,
-        "UPDATE ciphers SET deleted_ms = NULL, revision_ms = ?1 WHERE id = ?2 AND user_id = ?3",
-        p![now_ms(), id.as_str(), a.user_id.as_str()],
-    )
-    .await?;
-    bump_revision(&c, &a.user_id).await?;
-    Ok(Json(cipher_json(&load_cipher(&c, &a.user_id, &id).await?)))
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    let now = now_ms();
+    let row = {
+        let c = find_cipher_mut(&mut v, &id)?;
+        c.deleted_ms = None;
+        c.revision_ms = now;
+        c.clone()
+    };
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(cipher_json(&row)))
 }
 
 pub async fn hard_delete(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    load_cipher(&c, &a.user_id, &id).await?;
-    db::exec(&c, "DELETE FROM ciphers WHERE id = ?1 AND user_id = ?2", p![id.as_str(), a.user_id.as_str()]).await?;
-    bump_revision(&c, &a.user_id).await?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    find_cipher(&v, &id)?;
+    v.ciphers.retain(|c| c.id != id);
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 
@@ -267,38 +303,29 @@ pub async fn import(State(st): State<St>, a: Auth, Json(body): Json<Value>) -> A
         ci.folder_id = None;
         parsed.push(ci);
     }
-    let c = st.db.lock().await;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
     let now = now_ms();
-    c.execute("BEGIN", ()).await?;
-    let result: ApiResult<()> = async {
-        let mut folder_ids = Vec::with_capacity(folder_names.len());
-        for n in &folder_names {
-            let id = new_id();
-            db::exec(&c, "INSERT INTO folders (id, user_id, name, revision_ms) VALUES (?1, ?2, ?3, ?4)", p![id.as_str(), a.user_id.as_str(), n.as_str(), now]).await?;
-            folder_ids.push(id);
-        }
-        for kv in &rel.folder_relationships {
-            if let (Some(ci), Some(fid)) = (parsed.get_mut(kv.key), folder_ids.get(kv.value)) {
-                ci.folder_id = Some(fid.clone());
-            }
-        }
-        for ci in &parsed {
-            insert_cipher(&c, &a.user_id, ci).await?;
-        }
-        bump_revision(&c, &a.user_id).await?;
-        Ok(())
+    let mut folder_ids = Vec::with_capacity(folder_names.len());
+    for n in &folder_names {
+        let id = new_id();
+        v.folders.push(FolderRow { id: id.clone(), name: n.clone(), revision_ms: now });
+        folder_ids.push(id);
     }
-    .await;
-    match result {
-        Ok(()) => {
-            c.execute("COMMIT", ()).await?;
-            Ok(Json(json!({})))
-        }
-        Err(e) => {
-            let _ = c.execute("ROLLBACK", ()).await;
-            Err(e)
+    for kv in &rel.folder_relationships {
+        if let (Some(ci), Some(fid)) = (parsed.get_mut(kv.key), folder_ids.get(kv.value)) {
+            ci.folder_id = Some(fid.clone());
         }
     }
+    for ci in &parsed {
+        let id = new_id();
+        v.ciphers.push(row_from(ci, id, now));
+    }
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(json!({})))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,37 +341,60 @@ fn folder_name(body: Value) -> ApiResult<String> {
 }
 
 pub async fn list_folders(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let data: Vec<Value> =
-        db::query(&c, "SELECT id, name, revision_ms FROM folders WHERE user_id = ?1", p![a.user_id.as_str()]).await?.iter().map(folder_json).collect();
+    let _gate = st.store.vault_gate().await;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (_key, v) = st.open_vault(&u).await?;
+    let data: Vec<Value> = v.folders.iter().map(folder_json).collect();
     Ok(Json(json!({"data": data, "continuationToken": null, "object": "list"})))
 }
 
 pub async fn create_folder(State(st): State<St>, a: Auth, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let name = folder_name(body)?;
-    let c = st.db.lock().await;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
     let id = new_id();
     let now = now_ms();
-    db::exec(&c, "INSERT INTO folders (id, user_id, name, revision_ms) VALUES (?1, ?2, ?3, ?4)", p![id.as_str(), a.user_id.as_str(), name.as_str(), now]).await?;
-    bump_revision(&c, &a.user_id).await?;
-    Ok(Json(json!({"id": id, "name": name, "revisionDate": iso(now), "object": "folder"})))
+    let row = FolderRow { id: id.clone(), name: name.clone(), revision_ms: now };
+    let out = folder_json(&row);
+    v.folders.push(row);
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(out))
 }
 
 pub async fn update_folder(State(st): State<St>, a: Auth, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let name = folder_name(body)?;
-    let c = st.db.lock().await;
-    check_folder(&c, &a.user_id, &Some(id.clone())).await.map_err(|_| ApiError::not_found())?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
     let now = now_ms();
-    db::exec(&c, "UPDATE folders SET name = ?1, revision_ms = ?2 WHERE id = ?3 AND user_id = ?4", p![name.as_str(), now, id.as_str(), a.user_id.as_str()]).await?;
-    bump_revision(&c, &a.user_id).await?;
-    Ok(Json(json!({"id": id, "name": name, "revisionDate": iso(now), "object": "folder"})))
+    let row = v.folders.iter_mut().find(|f| f.id == id).ok_or_else(ApiError::not_found)?;
+    row.name = name.clone();
+    row.revision_ms = now;
+    let out = folder_json(row);
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(out))
 }
 
 pub async fn delete_folder(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    check_folder(&c, &a.user_id, &Some(id.clone())).await.map_err(|_| ApiError::not_found())?;
-    db::exec(&c, "UPDATE ciphers SET folder_id = NULL, revision_ms = ?1 WHERE folder_id = ?2 AND user_id = ?3", p![now_ms(), id.as_str(), a.user_id.as_str()]).await?;
-    db::exec(&c, "DELETE FROM folders WHERE id = ?1 AND user_id = ?2", p![id.as_str(), a.user_id.as_str()]).await?;
-    bump_revision(&c, &a.user_id).await?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    let pos = v.folders.iter().position(|f| f.id == id).ok_or_else(ApiError::not_found)?;
+    v.folders.remove(pos);
+    let now = now_ms();
+    for c in &mut v.ciphers {
+        if c.folder_id.as_deref() == Some(id.as_str()) {
+            c.folder_id = None;
+            c.revision_ms = now;
+        }
+    }
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }

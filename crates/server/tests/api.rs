@@ -162,6 +162,13 @@ async fn full_flow() {
     assert_eq!(s, 200, "{tok}");
     let parsed: api::TokenResponse = api::from_value_lenient(tok.clone()).unwrap();
     let access = parsed.access_token.clone();
+    // Aktuelle Bitwarden-Clients (u. a. iOS 2026.x) brauchen masterPasswordUnlock im Token
+    assert_eq!(tok["UserDecryptionOptions"]["hasMasterPassword"], true);
+    let mpu = &tok["UserDecryptionOptions"]["masterPasswordUnlock"];
+    assert_eq!(mpu["kdf"]["kdfType"], 1);
+    assert_eq!(mpu["kdf"]["iterations"], 2);
+    assert_eq!(mpu["masterKeyWrappedUserKey"], parsed.key.as_deref().unwrap());
+    assert_eq!(mpu["salt"], "nico@example.ch");
     let user_key = crypto::unlock_user_key(&mk, parsed.key.as_deref().unwrap()).unwrap();
     assert_eq!(user_key, acc.user_key);
     let keys = KeyRing::new(user_key.clone());
@@ -358,14 +365,31 @@ async fn full_flow() {
     }
     assert_eq!(t.login(&hash, &[]).await.0, 429);
 
-    // Konto loeschen
+    // Tresor ist eine echte KDBX-4-Datei; sie enthaelt nur verschluesselte Daten
+    let (_, prof) = t.get("/api/accounts/profile", Some(&access)).await;
+    let uid = prof["id"].as_str().unwrap().to_string();
+    let kdbx_file = dir.0.join("vaults").join(format!("{uid}.kdbx"));
+    let raw = std::fs::read(&kdbx_file).unwrap();
+    assert_eq!(&raw[..4], &[0x03, 0xd9, 0xa2, 0x9a], "KDBX-Signatur fehlt");
+    assert!(!raw.windows(8).any(|w| w == b"geheim-2"), "KDBX darf keinen Klartext enthalten");
+    // Mit dem aus dem Login-Secret abgeleiteten Schluessel laesst sich die Datei als KDBX oeffnen
+    let acc: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("accounts").join(format!("{uid}.json"))).unwrap()).unwrap();
+    let key = nrzpass_server::vaultfile::derive_key_b64(&hash, acc["kdbx_salt"].as_str().unwrap());
+    let v = nrzpass_server::vaultfile::load(&kdbx_file, &key).unwrap();
+    assert_eq!(v.ciphers.len(), 3);
+    assert_eq!(v.folders.len(), 1);
+    // Kein Klartext in der Kontodatei
+    let accfile = dir.0.join("accounts").join(format!("{uid}.json"));
+    let accraw = std::fs::read_to_string(&accfile).unwrap();
+    assert!(!accraw.contains("Neues-Master-Passwort-2"), "Master-Passwort darf nicht gespeichert sein");
+    assert!(!accraw.contains("geheim-2"), "Tresor-Klartext darf nicht in der Kontodatei stehen");
+
+    // Konto loeschen: Kontodatei und KDBX-Tresor verschwinden
     assert_eq!(t.post("/api/accounts/delete", Some(&access), json!({"masterPasswordHash": hash})).await.0, 200);
     let (_, info) = t.get("/api/nrz/info", None).await;
     assert_eq!(info["hasUsers"], false);
-
-    // Datenbankdatei enthaelt keinen Klartext (Turso-Verschluesselung)
-    let raw = std::fs::read(dir.0.join("nrzpass.db")).unwrap();
-    assert!(!raw.windows(5).any(|w| w == b"users"), "Schema darf nicht lesbar sein");
+    assert!(!accfile.exists(), "Kontodatei muss geloescht sein");
+    assert!(!kdbx_file.exists(), "Konto-Loeschung entfernt auch den Tresor");
     let _ = SymmetricKey::generate();
 }
 

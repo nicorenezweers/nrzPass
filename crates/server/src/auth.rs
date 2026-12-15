@@ -1,9 +1,9 @@
 //! Anmeldung: Passwort-Hashes (Argon2id), Bearer-Tokens, Client-IP.
 
-use crate::db::{self, int, text};
 use crate::error::ApiError;
+use crate::store::{Event, UserData};
 use crate::util::{now_ms, token_hash};
-use crate::{p, St};
+use crate::St;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::extract::{ConnectInfo, FromRequestParts};
@@ -43,12 +43,8 @@ pub async fn hash_password_async(client_hash: String) -> Result<String, ApiError
 
 /// Prueft den Master-Passwort-Hash eines angemeldeten Benutzers.
 pub async fn check_user_password(st: &St, user_id: &str, client_hash: &str) -> Result<(), ApiError> {
-    let stored = {
-        let c = st.db.lock().await;
-        db::query_one(&c, "SELECT pw_hash FROM users WHERE id = ?1", p![user_id]).await?.map(|r| text(&r[0]))
-    };
-    let Some(stored) = stored else { return Err(ApiError::unauthorized()) };
-    if verify_password(client_hash.to_string(), stored).await {
+    let Some(u) = st.store.get(user_id).await else { return Err(ApiError::unauthorized()) };
+    if verify_password(client_hash.to_string(), u.pw_hash).await {
         Ok(())
     } else {
         Err(ApiError::bad("Das Master-Passwort ist falsch."))
@@ -94,20 +90,14 @@ impl FromRequestParts<St> for Auth {
             .map(str::trim)
             .filter(|t| !t.is_empty() && t.len() <= 200)
             .ok_or_else(ApiError::unauthorized)?;
-        let c = st.db.lock().await;
-        let row = db::query_one(
-            &c,
-            "SELECT user_id, device_id, expires FROM access_tokens WHERE hash = ?1",
-            p![token_hash(token)],
-        )
-        .await?
-        .ok_or_else(ApiError::unauthorized)?;
-        if int(&row[2]) < now_ms() {
+        let Some((user_id, device_id, expires)) = st.store.by_token_hash(&token_hash(token)).await else {
+            return Err(ApiError::unauthorized());
+        };
+        if expires < now_ms() {
             return Err(ApiError::unauthorized());
         }
-        drop(c);
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
-        Ok(Auth { user_id: text(&row[0]), device_id: text(&row[1]), ip: client_ip(st, &parts.headers, peer) })
+        Ok(Auth { user_id, device_id, ip: client_ip(st, &parts.headers, peer) })
     }
 }
 
@@ -131,12 +121,16 @@ pub fn limit_ip(st: &St, ip: &str) -> Result<(), ApiError> {
     }
 }
 
-/// Sicherheitsprotokoll.
-pub async fn log_event(c: &turso::Connection, user_id: &str, kind: &str, ip: Option<&str>, device: Option<&str>) {
-    let _ = db::exec(
-        c,
-        "INSERT INTO events (user_id, kind, ip, device, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-        p![user_id, kind, ip.map(str::to_string), device.map(str::to_string), now_ms()],
-    )
-    .await;
+/// Sicherheitsprotokoll (in der Kontodatei, maximal 1000 Eintraege).
+pub fn log_event(u: &mut UserData, kind: &str, ip: Option<&str>, device: Option<&str>) {
+    u.events.push(Event {
+        kind: kind.to_string(),
+        ip: ip.map(str::to_string),
+        device: device.map(str::to_string),
+        at_ms: now_ms(),
+    });
+    if u.events.len() > 1000 {
+        let excess = u.events.len() - 1000;
+        u.events.drain(0..excess);
+    }
 }

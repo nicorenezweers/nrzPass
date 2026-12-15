@@ -1,66 +1,73 @@
 //! Konto: Sync, Profil, Master-Passwort, Konto loeschen, Zwei-Faktor (TOTP).
 
 use crate::auth::{self, log_event, Auth};
-use crate::ciphers::{cipher_json, folder_json, CIPHER_COLS};
-use crate::db::{self, int, opt_text, text};
+use crate::ciphers::{cipher_json, folder_json};
 use crate::error::{ApiError, ApiResult};
-use crate::identity::{is_enc, revoke_device, verify_totp_step};
+use crate::identity::{is_enc, verify_totp_step};
+use crate::store::UserData;
 use crate::util::{iso, new_id, now_ms};
-use crate::{p, St};
+use crate::vaultfile;
+use crate::St;
 use axum::extract::State;
 use axum::Json;
 use nrzpass_core::api::{self, AuthenticatorRequest, ChangePasswordRequest, PasswordVerify};
 use nrzpass_core::crypto::Kdf;
 use serde_json::{json, Value};
 
-async fn profile_json(c: &turso::Connection, user_id: &str) -> ApiResult<Value> {
-    let r = db::query_one(
-        c,
-        "SELECT id, email, name, hint, akey, private_key, security_stamp, totp_secret, created_ms FROM users WHERE id = ?1",
-        p![user_id],
-    )
-    .await?
-    .ok_or_else(ApiError::unauthorized)?;
-    Ok(json!({
-        "id": text(&r[0]),
-        "name": opt_text(&r[2]),
-        "email": text(&r[1]),
+fn profile_json(u: &UserData) -> Value {
+    json!({
+        "id": u.id,
+        "name": u.name,
+        "email": u.email,
         "emailVerified": true,
         "premium": true,
         "premiumFromOrganization": false,
-        "masterPasswordHint": opt_text(&r[3]),
+        "masterPasswordHint": u.hint,
         "culture": "de-DE",
-        "twoFactorEnabled": opt_text(&r[7]).is_some(),
-        "key": text(&r[4]),
-        "privateKey": opt_text(&r[5]),
-        "securityStamp": text(&r[6]),
+        "twoFactorEnabled": u.totp_secret.is_some(),
+        "key": u.akey,
+        "privateKey": u.private_key,
+        "securityStamp": u.security_stamp,
         "forcePasswordReset": false,
         "usesKeyConnector": false,
         "avatarColor": null,
-        "creationDate": iso(int(&r[8])),
+        "creationDate": iso(u.created_ms),
         "organizations": [],
         "providers": [],
         "providerOrganizations": [],
+        "userDecryptionOptions": {
+            "hasMasterPassword": true,
+            "masterPasswordUnlock": {
+                "kdf": {
+                    "kdfType": u.kdf,
+                    "iterations": u.kdf_iter,
+                    "memory": u.kdf_mem,
+                    "parallelism": u.kdf_par
+                },
+                "masterKeyEncryptedUserKey": u.akey,
+                "masterKeyWrappedUserKey": u.akey,
+                "salt": u.email,
+                "containedKeyId": null
+            },
+            "object": "userDecryptionOptions"
+        },
         "object": "profile"
-    }))
+    })
 }
 
 pub async fn sync(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let profile = profile_json(&c, &a.user_id).await?;
-    let folders: Vec<Value> = db::query(&c, "SELECT id, name, revision_ms FROM folders WHERE user_id = ?1", p![a.user_id.as_str()])
-        .await?
-        .iter()
-        .map(folder_json)
-        .collect();
-    let ciphers: Vec<Value> = db::query(&c, &format!("SELECT {CIPHER_COLS} FROM ciphers WHERE user_id = ?1"), p![a.user_id.as_str()])
-        .await?
-        .iter()
-        .map(cipher_json)
-        .collect();
-    let _ = db::exec(&c, "UPDATE devices SET last_seen_ms = ?1 WHERE id = ?2", p![now_ms(), a.device_id.as_str()]).await;
+    let _gate = st.store.vault_gate().await;
+    let Some(mut u) = st.store.get(&a.user_id).await else { return Err(ApiError::unauthorized()) };
+    let (_key, vault) = st.open_vault(&u).await?;
+    let folders: Vec<Value> = vault.folders.iter().map(folder_json).collect();
+    let ciphers: Vec<Value> = vault.ciphers.iter().map(cipher_json).collect();
+    if let Some(d) = u.devices.iter_mut().find(|d| d.id == a.device_id) {
+        d.last_seen_ms = now_ms();
+    }
+    drop(_gate);
+    let _ = st.store.put(&u).await;
     Ok(Json(json!({
-        "profile": profile,
+        "profile": profile_json(&u),
         "folders": folders,
         "ciphers": ciphers,
         "collections": [],
@@ -72,30 +79,33 @@ pub async fn sync(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
 }
 
 pub async fn profile(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    Ok(Json(profile_json(&c, &a.user_id).await?))
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(profile_json(&u)))
 }
 
 pub async fn update_profile(State(st): State<St>, a: Auth, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let body = api::normalize_keys(body);
     let name: Option<String> = body.get("name").and_then(Value::as_str).map(|n| n.trim().chars().take(100).collect());
     let hint: Option<String> = body.get("masterPasswordHint").and_then(Value::as_str).map(|n| n.trim().chars().take(200).collect());
-    let c = st.db.lock().await;
-    db::exec(&c, "UPDATE users SET name = ?1, revision_ms = ?2 WHERE id = ?3", p![name, now_ms(), a.user_id.as_str()]).await?;
-    if body.get("masterPasswordHint").is_some() {
-        db::exec(&c, "UPDATE users SET hint = ?1 WHERE id = ?2", p![hint.filter(|h| !h.is_empty()), a.user_id.as_str()]).await?;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    if name.is_some() {
+        u.name = name;
     }
-    Ok(Json(profile_json(&c, &a.user_id).await?))
+    if body.get("masterPasswordHint").is_some() {
+        u.hint = hint.filter(|h| !h.is_empty());
+    }
+    u.revision_ms = now_ms();
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(profile_json(&u)))
 }
 
 pub async fn revision_date(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let r = db::query_one(&c, "SELECT revision_ms FROM users WHERE id = ?1", p![a.user_id.as_str()]).await?.ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(json!(int(&r[0]))))
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(json!(u.revision_ms)))
 }
 
-pub async fn bump_revision(c: &turso::Connection, user_id: &str) -> turso::Result<()> {
-    db::exec(c, "UPDATE users SET revision_ms = ?1 WHERE id = ?2", p![now_ms(), user_id]).await.map(|_| ())
+pub fn bump_revision(u: &mut UserData) {
+    u.revision_ms = now_ms();
 }
 
 fn lenient<T: serde::de::DeserializeOwned>(v: Value) -> ApiResult<T> {
@@ -115,32 +125,40 @@ pub async fn change_password(State(st): State<St>, a: Auth, Json(body): Json<Val
         ),
         None => None,
     };
-    let new_hash = auth::hash_password_async(req.new_master_password_hash).await?;
-    let c = st.db.lock().await;
-    db::exec(
-        &c,
-        "UPDATE users SET pw_hash = ?1, akey = ?2, security_stamp = ?3, revision_ms = ?4 WHERE id = ?5",
-        p![new_hash, req.key, new_id(), now_ms(), a.user_id.as_str()],
-    )
-    .await?;
+    let new_hash = auth::hash_password_async(req.new_master_password_hash.clone()).await?;
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    // Tresor mit neuem Passwort-Schluessel neu verschluesseln.
+    let old_key = vaultfile::open_key(&st.keys, u.kdbx_key.as_deref().unwrap_or(""), &u.id)
+        .ok_or_else(|| ApiError::internal("Tresor-Schluessel nicht lesbar"))?;
+    let path = st.store.vault_path(&u.id);
+    let data = if path.exists() { vaultfile::load(&path, &old_key).map_err(ApiError::internal)? } else { vaultfile::VaultData::default() };
+    let new_salt = vaultfile::random_salt();
+    u.kdbx_salt = new_salt;
+    let new_key = vaultfile::derive_key_b64(&req.new_master_password_hash, &u.kdbx_salt);
+    vaultfile::save(&path, &new_key, &data).map_err(ApiError::internal)?;
+    u.kdbx_key = Some(vaultfile::seal_key(&st.keys, &new_key, &u.id));
+    u.legacy_pending = false;
+    u.pw_hash = new_hash;
+    u.akey = req.key;
+    u.security_stamp = new_id();
+    u.revision_ms = now_ms();
     if let Some(hint) = req.master_password_hint {
         let hint: String = hint.trim().chars().take(200).collect();
-        db::exec(&c, "UPDATE users SET hint = ?1 WHERE id = ?2", p![(!hint.is_empty()).then_some(hint), a.user_id.as_str()]).await?;
+        u.hint = (!hint.is_empty()).then_some(hint);
     }
     if let Some(k) = kdf {
-        db::exec(
-            &c,
-            "UPDATE users SET kdf = ?1, kdf_iter = ?2, kdf_mem = ?3, kdf_par = ?4 WHERE id = ?5",
-            p![k.kind(), k.iterations(), k.memory(), k.parallelism(), a.user_id.as_str()],
-        )
-        .await?;
+        u.kdf = k.kind();
+        u.kdf_iter = k.iterations();
+        u.kdf_mem = k.memory();
+        u.kdf_par = k.parallelism();
     }
     // Alle Geraete abmelden – auch dieses
-    for d in db::query(&c, "SELECT id FROM devices WHERE user_id = ?1", p![a.user_id.as_str()]).await? {
-        revoke_device(&c, &text(&d[0])).await?;
-    }
-    db::exec(&c, "DELETE FROM access_tokens WHERE user_id = ?1", p![a.user_id.as_str()]).await?;
-    log_event(&c, &a.user_id, "password_changed", Some(&a.ip), None).await;
+    u.devices.clear();
+    u.access_tokens.clear();
+    u.old_refresh.clear();
+    log_event(&mut u, "password_changed", Some(&a.ip), None);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 
@@ -155,21 +173,8 @@ pub async fn delete_account(State(st): State<St>, a: Auth, Json(body): Json<Valu
     auth::limit_ip(&st, &a.ip)?;
     let req: PasswordVerify = lenient(body)?;
     auth::check_user_password(&st, &a.user_id, &req.master_password_hash).await?;
-    let c = st.db.lock().await;
-    let uid = a.user_id.as_str();
-    for d in db::query(&c, "SELECT id FROM devices WHERE user_id = ?1", p![uid]).await? {
-        revoke_device(&c, &text(&d[0])).await?;
-    }
-    for sql in [
-        "DELETE FROM access_tokens WHERE user_id = ?1",
-        "DELETE FROM ciphers WHERE user_id = ?1",
-        "DELETE FROM folders WHERE user_id = ?1",
-        "DELETE FROM linked_accounts WHERE user_id = ?1",
-        "DELETE FROM events WHERE user_id = ?1",
-        "DELETE FROM users WHERE id = ?1",
-    ] {
-        db::exec(&c, sql, p![uid]).await?;
-    }
+    let _gate = st.store.vault_gate().await;
+    st.store.remove(&a.user_id).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 
@@ -177,16 +182,9 @@ pub async fn delete_account(State(st): State<St>, a: Auth, Json(body): Json<Valu
 // Zwei-Faktor (Authenticator-App, TOTP)
 // ---------------------------------------------------------------------------------------------
 
-async fn totp_enabled(c: &turso::Connection, user_id: &str) -> ApiResult<bool> {
-    Ok(db::query_one(c, "SELECT totp_secret FROM users WHERE id = ?1", p![user_id])
-        .await?
-        .and_then(|r| opt_text(&r[0]))
-        .is_some())
-}
-
 pub async fn two_factor_list(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let enabled = totp_enabled(&c, &a.user_id).await?;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let enabled = u.totp_secret.is_some();
     Ok(Json(json!({
         "data": [{"enabled": enabled, "type": 0, "object": "twoFactorProvider"}],
         "continuationToken": null,
@@ -198,9 +196,8 @@ pub async fn get_authenticator(State(st): State<St>, a: Auth, Json(body): Json<V
     auth::limit_ip(&st, &a.ip)?;
     let req: PasswordVerify = lenient(body)?;
     auth::check_user_password(&st, &a.user_id, &req.master_password_hash).await?;
-    let c = st.db.lock().await;
-    let sealed = db::query_one(&c, "SELECT totp_secret FROM users WHERE id = ?1", p![a.user_id.as_str()]).await?.and_then(|r| opt_text(&r[0]));
-    let (enabled, key) = match sealed.and_then(|s| st.keys.open(&s, &a.user_id)) {
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (enabled, key) = match u.totp_secret.as_deref().and_then(|s| st.keys.open(s, &a.user_id)) {
         Some(k) => (true, String::from_utf8_lossy(&k).to_string()),
         None => (false, nrzpass_core::totp::new_secret()),
     };
@@ -216,15 +213,16 @@ pub async fn enable_authenticator(State(st): State<St>, a: Auth, Json(body): Jso
         return Err(ApiError::bad("Ungueltiger Authenticator-Schluessel."));
     }
     let step = verify_totp_step(&key, &req.token, 0).ok_or_else(|| ApiError::bad("Der Code stimmt nicht. Uhrzeit des Handys pruefen und erneut versuchen."))?;
-    let c = st.db.lock().await;
-    db::exec(
-        &c,
-        "UPDATE users SET totp_secret = ?1, totp_last_step = ?2, revision_ms = ?3 WHERE id = ?4",
-        p![st.keys.seal(key.as_bytes(), &a.user_id), step, now_ms(), a.user_id.as_str()],
-    )
-    .await?;
-    db::exec(&c, "UPDATE devices SET remember_hash = NULL, remember_expires = 0 WHERE user_id = ?1", p![a.user_id.as_str()]).await?;
-    log_event(&c, &a.user_id, "totp_enabled", Some(&a.ip), None).await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    u.totp_secret = Some(st.keys.seal(key.as_bytes(), &a.user_id));
+    u.totp_last_step = step;
+    u.revision_ms = now_ms();
+    for d in &mut u.devices {
+        d.remember_hash = None;
+        d.remember_expires = 0;
+    }
+    log_event(&mut u, "totp_enabled", Some(&a.ip), None);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({"enabled": true, "key": key, "object": "twoFactorAuthenticator"})))
 }
 
@@ -232,9 +230,15 @@ pub async fn disable_two_factor(State(st): State<St>, a: Auth, Json(body): Json<
     auth::limit_ip(&st, &a.ip)?;
     let req: PasswordVerify = lenient(body)?;
     auth::check_user_password(&st, &a.user_id, &req.master_password_hash).await?;
-    let c = st.db.lock().await;
-    db::exec(&c, "UPDATE users SET totp_secret = NULL, totp_last_step = 0, revision_ms = ?1 WHERE id = ?2", p![now_ms(), a.user_id.as_str()]).await?;
-    db::exec(&c, "UPDATE devices SET remember_hash = NULL, remember_expires = 0 WHERE user_id = ?1", p![a.user_id.as_str()]).await?;
-    log_event(&c, &a.user_id, "totp_disabled", Some(&a.ip), None).await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    u.totp_secret = None;
+    u.totp_last_step = 0;
+    u.revision_ms = now_ms();
+    for d in &mut u.devices {
+        d.remember_hash = None;
+        d.remember_expires = 0;
+    }
+    log_event(&mut u, "totp_disabled", Some(&a.ip), None);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({"enabled": false, "type": 0, "object": "twoFactorProvider"})))
 }

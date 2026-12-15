@@ -1,10 +1,11 @@
 //! `/identity/*`: Prelogin, Registrierung und Token (Passwort, Refresh, Zwei-Faktor).
 
 use crate::auth::{self, log_event, ClientIp};
-use crate::db::{self, int, opt_int, opt_text, text};
 use crate::error::{ApiError, ApiResult};
+use crate::store::{AccessToken, Device, OldRefresh, UserData};
 use crate::util::{new_id, now_ms, random_token, token_hash};
-use crate::{p, St};
+use crate::vaultfile;
+use crate::St;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -23,13 +24,22 @@ pub async fn prelogin(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): 
     auth::limit_ip(&st, &ip)?;
     let req: PreloginRequest = api::from_value_lenient(body).map_err(|_| ApiError::bad("E-Mail fehlt."))?;
     let email = normalize_email(&req.email);
-    let c = st.db.lock().await;
-    let row = db::query_one(&c, "SELECT kdf, kdf_iter, kdf_mem, kdf_par FROM users WHERE email = ?1", p![email]).await?;
+    let row = st.store.find_by_email(&email).await;
     // Unbekannte E-Mail: Standardwerte, damit niemand herausfindet, welche Konten es gibt
     let kdf = Kdf::DEFAULT;
     Ok(Json(match row {
-        Some(r) => PreloginResponse { kdf: int(&r[0]), kdf_iterations: int(&r[1]), kdf_memory: opt_int(&r[2]), kdf_parallelism: opt_int(&r[3]) },
-        None => PreloginResponse { kdf: kdf.kind(), kdf_iterations: kdf.iterations(), kdf_memory: kdf.memory(), kdf_parallelism: kdf.parallelism() },
+        Some(u) => PreloginResponse {
+            kdf: u.kdf,
+            kdf_iterations: u.kdf_iter,
+            kdf_memory: u.kdf_mem,
+            kdf_parallelism: u.kdf_par,
+        },
+        None => PreloginResponse {
+            kdf: kdf.kind(),
+            kdf_iterations: kdf.iterations(),
+            kdf_memory: kdf.memory(),
+            kdf_parallelism: kdf.parallelism(),
+        },
     }))
 }
 
@@ -45,6 +55,33 @@ pub fn is_enc(s: &str) -> bool {
 fn valid_client_hash(h: &str) -> bool {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(h).map(|b| b.len() == 32).unwrap_or(false)
+}
+
+/// Leitet den KDBX-Schluessel aus dem Login-Secret ab (Argon2id + Kontosalz).
+pub fn master_vault_key(u: &UserData, master_password_hash: &str) -> zeroize::Zeroizing<[u8; 32]> {
+    vaultfile::derive_key_b64(master_password_hash, &u.kdbx_salt)
+}
+
+/// Schluesselt einen uebernommenen Alt-Tresor beim ersten Login auf den Master-Schluessel um.
+pub fn rekey_pending_vault(st: &St, u: &mut UserData, master_password_hash: &str) -> Result<(), String> {
+    if !u.legacy_pending {
+        return Ok(());
+    }
+    let path = st.store.vault_path(&u.id);
+    let old = match u.kdbx_key.as_deref().and_then(|s| vaultfile::open_key(&st.keys, s, &u.id)) {
+        Some(k) => k,
+        None => return Err("Uebergangsschluessel des Tresors fehlt".into()),
+    };
+    let data = if path.exists() {
+        vaultfile::load(&path, &old)?
+    } else {
+        vaultfile::VaultData::default()
+    };
+    let new_key = master_vault_key(u, master_password_hash);
+    vaultfile::save(&path, &new_key, &data)?;
+    u.kdbx_key = Some(vaultfile::seal_key(&st.keys, &new_key, &u.id));
+    u.legacy_pending = false;
+    Ok(())
 }
 
 pub async fn register(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
@@ -77,9 +114,8 @@ pub async fn register(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): 
         _ => (None, None),
     };
 
-    let pw_hash = auth::hash_password_async(req.master_password_hash).await?;
-    let c = st.db.lock().await;
-    let users = db::query_one(&c, "SELECT COUNT(*) FROM users", vec![]).await?.map(|r| int(&r[0])).unwrap_or(0);
+    let pw_hash = auth::hash_password_async(req.master_password_hash.clone()).await?;
+    let users = st.store.count().await;
     if users > 0 {
         if !st.cfg.signups_allowed {
             return Err(ApiError::forbidden("Registrierung ist auf diesem Server geschlossen."));
@@ -91,62 +127,48 @@ pub async fn register(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): 
             }
         }
     }
-    if db::query_one(&c, "SELECT id FROM users WHERE email = ?1", p![email.as_str()]).await?.is_some() {
+    let id = new_id();
+    if st.store.find_by_email(&email).await.is_some() {
         return Err(ApiError::bad("Fuer diese E-Mail gibt es schon ein Konto."));
     }
-    let id = new_id();
     let now = now_ms();
-    db::exec(
-        &c,
-        "INSERT INTO users (id, email, name, pw_hash, hint, akey, private_key, public_key, kdf, kdf_iter, kdf_mem, kdf_par, \
-         security_stamp, created_ms, revision_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-        p![
-            id.as_str(), email.as_str(), name, pw_hash, hint, req.key, private_key, public_key, kdf.kind(), kdf.iterations(),
-            kdf.memory(), kdf.parallelism(), new_id(), now, now
-        ],
-    )
-    .await?;
-    log_event(&c, &id, "register", Some(&ip), None).await;
+    let mut u = UserData {
+        id: id.clone(),
+        email: email.clone(),
+        name,
+        pw_hash,
+        hint,
+        akey: req.key,
+        private_key,
+        public_key,
+        kdf: kdf.kind(),
+        kdf_iter: kdf.iterations(),
+        kdf_mem: kdf.memory(),
+        kdf_par: kdf.parallelism(),
+        security_stamp: new_id(),
+        created_ms: now,
+        revision_ms: now,
+        kdbx_salt: vaultfile::random_salt(),
+        ..Default::default()
+    };
+    // Eigenen KeePass-Tresor anlegen: Schluessel aus Master-Passwort-Hash abgeleitet.
+    let key = master_vault_key(&u, &req.master_password_hash);
+    let _gate = st.store.vault_gate().await;
+    vaultfile::create_empty(&st.store.vault_path(&id), &key, &email).map_err(ApiError::internal)?;
+    u.kdbx_key = Some(vaultfile::seal_key(&st.keys, &key, &id));
+    log_event(&mut u, "register", Some(&ip), None);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({"object": "register", "captchaBypassToken": null})))
 }
 
-struct UserRow {
-    id: String,
-    pw_hash: String,
-    akey: String,
-    private_key: Option<String>,
-    kdf: i64,
-    kdf_iter: i64,
-    kdf_mem: Option<i64>,
-    kdf_par: Option<i64>,
-    totp_secret: Option<String>,
-    totp_last_step: i64,
-    failed: i64,
-    locked_until: i64,
-}
-
-const USER_COLS: &str =
-    "id, pw_hash, akey, private_key, kdf, kdf_iter, kdf_mem, kdf_par, totp_secret, totp_last_step, failed_logins, locked_until";
-
-fn user_row(r: &db::Row) -> UserRow {
-    UserRow {
-        id: text(&r[0]),
-        pw_hash: text(&r[1]),
-        akey: text(&r[2]),
-        private_key: opt_text(&r[3]),
-        kdf: int(&r[4]),
-        kdf_iter: int(&r[5]),
-        kdf_mem: opt_int(&r[6]),
-        kdf_par: opt_int(&r[7]),
-        totp_secret: opt_text(&r[8]),
-        totp_last_step: int(&r[9]),
-        failed: int(&r[10]),
-        locked_until: int(&r[11]),
-    }
-}
-
-/// Antwort fuer erfolgreiche Anmeldung.
-fn token_response(u: &UserRow, access: &str, refresh: &str, remember: Option<String>) -> Response {
+/// Antwort fuer erfolgreiche Anmeldung (inkl. `masterPasswordUnlock` fuer aktuelle Bitwarden-Clients).
+fn token_response(u: &UserData, access: &str, refresh: &str, remember: Option<String>) -> Response {
+    let kdf = json!({
+        "kdfType": u.kdf,
+        "iterations": u.kdf_iter,
+        "memory": u.kdf_mem,
+        "parallelism": u.kdf_par
+    });
     let mut v = json!({
         "access_token": access,
         "expires_in": ACCESS_TTL_MS / 1000,
@@ -162,7 +184,17 @@ fn token_response(u: &UserRow, access: &str, refresh: &str, remember: Option<Str
         "ForcePasswordReset": false,
         "scope": "api offline_access",
         "unofficialServer": true,
-        "UserDecryptionOptions": {"HasMasterPassword": true, "Object": "userDecryptionOptions"},
+        "UserDecryptionOptions": {
+            "hasMasterPassword": true,
+            "masterPasswordUnlock": {
+                "kdf": kdf,
+                "masterKeyEncryptedUserKey": u.akey,
+                "masterKeyWrappedUserKey": u.akey,
+                "salt": u.email,
+                "containedKeyId": null
+            },
+            "object": "userDecryptionOptions"
+        },
     });
     if let Some(r) = remember {
         v["TwoFactorToken"] = json!(r);
@@ -200,19 +232,14 @@ pub fn verify_totp_step(secret_b32: &str, code: &str, last_step: i64) -> Option<
 }
 
 /// Fehlversuch zaehlen; ab 5 Fehlern wachsende Sperre (1 min, 2 min, … max. 1 h).
-async fn register_failure(c: &turso::Connection, u: &UserRow, kind: &str, ip: &str, device: &str) -> turso::Result<()> {
-    let failed = u.failed + 1;
-    let mut locked = 0;
-    if failed >= MAX_FAILED {
-        let mins = 1i64 << (failed - MAX_FAILED).min(6);
-        locked = now_ms() + mins.min(60) * 60 * 1000;
+fn register_failure(u: &mut UserData, kind: &str, ip: &str, device: &str) {
+    u.failed_logins += 1;
+    if u.failed_logins >= MAX_FAILED {
+        let mins = 1i64 << (u.failed_logins - MAX_FAILED).min(6);
+        u.locked_until = now_ms() + mins.min(60) * 60 * 1000;
+        log_event(u, "account_locked", Some(ip), Some(device));
     }
-    db::exec(c, "UPDATE users SET failed_logins = ?1, locked_until = ?2 WHERE id = ?3", p![failed, locked, u.id.as_str()]).await?;
-    log_event(c, &u.id, kind, Some(ip), Some(device)).await;
-    if locked > 0 {
-        log_event(c, &u.id, "account_locked", Some(ip), Some(device)).await;
-    }
-    Ok(())
+    log_event(u, kind, Some(ip), Some(device));
 }
 
 pub async fn token(State(st): State<St>, ClientIp(ip): ClientIp, Form(f): Form<HashMap<String, String>>) -> Result<Response, ApiError> {
@@ -236,11 +263,7 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
     let device_name: String = get("deviceName").unwrap_or_else(|| "Unbekanntes Geraet".into()).chars().take(80).collect();
     let device_type = get("deviceType").and_then(|d| d.parse::<i64>().ok()).unwrap_or(14);
 
-    let row = {
-        let c = st.db.lock().await;
-        db::query_one(&c, &format!("SELECT {USER_COLS} FROM users WHERE email = ?1"), p![email.as_str()]).await?
-    };
-    let Some(u) = row.as_ref().map(user_row) else {
+    let Some(mut u) = st.store.find_by_email(&email).await else {
         // Gleiche Rechenzeit wie bei einem echten Konto
         auth::verify_password(client_hash, st.dummy_hash.clone()).await;
         return Err(ApiError::grant(WRONG));
@@ -251,20 +274,23 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
             "Zu viele Fehlversuche – das Konto ist noch {mins} Minute(n) gesperrt."
         )));
     }
-    if client_hash.is_empty() || !auth::verify_password(client_hash, u.pw_hash.clone()).await {
-        let c = st.db.lock().await;
-        register_failure(&c, &u, "login_failed", ip, &device_name).await?;
+    if client_hash.is_empty() || !auth::verify_password(client_hash.clone(), u.pw_hash.clone()).await {
+        register_failure(&mut u, "login_failed", ip, &device_name);
+        st.store.put(&u).await.map_err(ApiError::internal)?;
         return Err(ApiError::grant(WRONG));
     }
 
-    let c = st.db.lock().await;
     let now = now_ms();
-    let existing = db::query_one(
-        &c,
-        "SELECT id, remember_hash, remember_expires FROM devices WHERE user_id = ?1 AND identifier = ?2",
-        p![u.id.as_str(), identifier.as_str()],
-    )
-    .await?;
+    // Automatische Migration/Umschluesselung: uebernommener Alt-Tresor bekommt jetzt den
+    // aus dem Master-Passwort abgeleiteten Schluessel.
+    if u.legacy_pending {
+        let _gate = st.store.vault_gate().await;
+        if let Err(e) = rekey_pending_vault(st, &mut u, &client_hash) {
+            return Err(ApiError::internal(format!("Tresor-Migration: {e}")));
+        }
+    }
+
+    let existing = u.devices.iter().position(|d| d.identifier == identifier);
 
     // Zwei-Faktor
     let mut remember_token = None;
@@ -274,10 +300,12 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
         let provider = get("twoFactorProvider").unwrap_or_else(|| "0".into());
         let Some(token) = token else { return Err(two_factor_required()) };
         if provider == "5" {
-            // "Angemeldet bleiben": gespeichertes Remember-Token dieses Geraets
-            let ok = existing.as_ref().is_some_and(|d| {
-                opt_text(&d[1]).is_some_and(|h| nrzpass_core::crypto::ct_eq(h.as_bytes(), token_hash(&token).as_bytes()))
-                    && int(&d[2]) > now
+            let ok = existing.is_some_and(|i| {
+                let d = &u.devices[i];
+                d.remember_hash
+                    .as_deref()
+                    .is_some_and(|h| nrzpass_core::crypto::ct_eq(h.as_bytes(), token_hash(&token).as_bytes()))
+                    && d.remember_expires > now
             });
             if !ok {
                 return Err(two_factor_required());
@@ -288,7 +316,8 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
             match verify_totp_step(&secret, &token, u.totp_last_step) {
                 Some(step) => totp_step = Some(step),
                 None => {
-                    register_failure(&c, &u, "totp_failed", ip, &device_name).await?;
+                    register_failure(&mut u, "totp_failed", ip, &device_name);
+                    st.store.put(&u).await.map_err(ApiError::internal)?;
                     return Err(ApiError::grant("Der Zwei-Faktor-Code ist falsch oder abgelaufen."));
                 }
             }
@@ -298,62 +327,65 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
         }
     }
 
-    db::exec(&c, "UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?1", p![u.id.as_str()]).await?;
+    u.failed_logins = 0;
+    u.locked_until = 0;
     if let Some(step) = totp_step {
-        db::exec(&c, "UPDATE users SET totp_last_step = ?1 WHERE id = ?2", p![step, u.id.as_str()]).await?;
+        u.totp_last_step = step;
     }
 
     let access = random_token();
     let refresh = random_token();
     let device_id = match existing {
-        Some(d) => {
-            let id = text(&d[0]);
-            db::exec(
-                &c,
-                "UPDATE devices SET name = ?1, dtype = ?2, refresh_hash = ?3, refresh_expires = ?4, last_seen_ms = ?5 WHERE id = ?6",
-                p![device_name.as_str(), device_type, token_hash(&refresh), now + REFRESH_TTL_MS, now, id.as_str()],
-            )
-            .await?;
-            id
+        Some(i) => {
+            let d = &mut u.devices[i];
+            d.name = device_name.clone();
+            d.dtype = device_type;
+            d.refresh_hash = Some(token_hash(&refresh));
+            d.refresh_expires = now + REFRESH_TTL_MS;
+            d.last_seen_ms = now;
+            d.id.clone()
         }
         None => {
             let id = new_id();
-            db::exec(
-                &c,
-                "INSERT INTO devices (id, user_id, identifier, name, dtype, refresh_hash, refresh_expires, created_ms, last_seen_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                p![id.as_str(), u.id.as_str(), identifier.as_str(), device_name.as_str(), device_type, token_hash(&refresh), now + REFRESH_TTL_MS, now, now],
-            )
-            .await?;
+            u.devices.push(Device {
+                id: id.clone(),
+                identifier,
+                name: device_name.clone(),
+                dtype: device_type,
+                refresh_hash: Some(token_hash(&refresh)),
+                refresh_expires: now + REFRESH_TTL_MS,
+                remember_hash: None,
+                remember_expires: 0,
+                created_ms: now,
+                last_seen_ms: now,
+            });
             id
         }
     };
     if let Some(r) = remember_token.as_deref() {
-        db::exec(
-            &c,
-            "UPDATE devices SET remember_hash = ?1, remember_expires = ?2 WHERE id = ?3",
-            p![token_hash(r), now + REMEMBER_TTL_MS, device_id.as_str()],
-        )
-        .await?;
+        if let Some(d) = u.devices.iter_mut().find(|d| d.id == device_id) {
+            d.remember_hash = Some(token_hash(r));
+            d.remember_expires = now + REMEMBER_TTL_MS;
+        }
     }
-    db::exec(&c, "DELETE FROM access_tokens WHERE expires < ?1", p![now]).await?;
-    db::exec(&c, "DELETE FROM old_refresh WHERE expires < ?1", p![now]).await?;
-    db::exec(
-        &c,
-        "INSERT INTO access_tokens (hash, user_id, device_id, expires) VALUES (?1, ?2, ?3, ?4)",
-        p![token_hash(&access), u.id.as_str(), device_id.as_str(), now + ACCESS_TTL_MS],
-    )
-    .await?;
-    log_event(&c, &u.id, "login", Some(ip), Some(&device_name)).await;
+    u.access_tokens.retain(|t| t.expires >= now);
+    u.old_refresh.retain(|t| t.expires >= now);
+    u.access_tokens.push(AccessToken {
+        hash: token_hash(&access),
+        user_id: u.id.clone(),
+        device_id: device_id.clone(),
+        expires: now + ACCESS_TTL_MS,
+    });
+    log_event(&mut u, "login", Some(ip), Some(&device_name));
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(token_response(&u, &access, &refresh, remember_token))
 }
 
-/// Entfernt ein Geraet samt Tokens.
-pub async fn revoke_device(c: &turso::Connection, device_id: &str) -> turso::Result<()> {
-    db::exec(c, "DELETE FROM access_tokens WHERE device_id = ?1", p![device_id]).await?;
-    db::exec(c, "DELETE FROM old_refresh WHERE device_id = ?1", p![device_id]).await?;
-    db::exec(c, "DELETE FROM devices WHERE id = ?1", p![device_id]).await?;
-    Ok(())
+/// Entfernt ein Geraet samt Tokens aus den Kontodaten.
+pub fn revoke_device(u: &mut UserData, device_id: &str) {
+    u.access_tokens.retain(|t| t.device_id != device_id);
+    u.old_refresh.retain(|t| t.device_id != device_id);
+    u.devices.retain(|d| d.id != device_id);
 }
 
 async fn refresh_grant(st: &St, refresh: &str) -> Result<Response, ApiError> {
@@ -362,47 +394,44 @@ async fn refresh_grant(st: &St, refresh: &str) -> Result<Response, ApiError> {
     }
     let h = token_hash(refresh);
     let now = now_ms();
-    let c = st.db.lock().await;
-    let dev = db::query_one(&c, "SELECT id, user_id, refresh_expires, name FROM devices WHERE refresh_hash = ?1", p![h.as_str()]).await?;
-    let Some(dev) = dev else {
+    let users = st.store.all().await;
+    let found = users.iter().find_map(|u| {
+        u.devices.iter().position(|d| d.refresh_hash.as_deref() == Some(h.as_str())).map(|i| (u.id.clone(), i))
+    });
+    let Some((uid, idx)) = found else {
         // Wiederverwendetes (bereits ersetztes) Token: Hinweis auf Diebstahl -> Geraet abmelden
-        if let Some(old) = db::query_one(&c, "SELECT device_id FROM old_refresh WHERE hash = ?1", p![h.as_str()]).await? {
-            let device_id = text(&old[0]);
-            if let Some(d) = db::query_one(&c, "SELECT user_id, name FROM devices WHERE id = ?1", p![device_id.as_str()]).await? {
-                log_event(&c, &text(&d[0]), "device_revoked", None, Some(&text(&d[1]))).await;
+        if let Some(mut owner) = users.iter().find(|u| u.old_refresh.iter().any(|o| o.hash == h)).cloned() {
+            if let Some(old) = owner.old_refresh.iter().find(|o| o.hash == h).cloned() {
+                if let Some(d) = owner.devices.iter().find(|d| d.id == old.device_id).cloned() {
+                    log_event(&mut owner, "device_revoked", None, Some(&d.name));
+                }
+                revoke_device(&mut owner, &old.device_id);
+                let _ = st.store.put(&owner).await;
             }
-            revoke_device(&c, &device_id).await?;
         }
         return Err(ApiError::grant("Ungueltiges Refresh-Token."));
     };
-    let (device_id, user_id) = (text(&dev[0]), text(&dev[1]));
-    if int(&dev[2]) < now {
-        revoke_device(&c, &device_id).await?;
+    let mut u = st.store.get(&uid).await.ok_or_else(|| ApiError::grant("Konto nicht gefunden."))?;
+    let device_id = u.devices[idx].id.clone();
+    if u.devices[idx].refresh_expires < now {
+        revoke_device(&mut u, &device_id);
+        let _ = st.store.put(&u).await;
         return Err(ApiError::grant("Die Sitzung ist abgelaufen – bitte neu anmelden."));
     }
-    let u = db::query_one(&c, &format!("SELECT {USER_COLS} FROM users WHERE id = ?1"), p![user_id.as_str()])
-        .await?
-        .map(|r| user_row(&r))
-        .ok_or_else(|| ApiError::grant("Konto nicht gefunden."))?;
     let access = random_token();
     let new_refresh = random_token();
-    db::exec(
-        &c,
-        "INSERT INTO old_refresh (hash, device_id, expires) VALUES (?1, ?2, ?3)",
-        p![h.as_str(), device_id.as_str(), now + REFRESH_TTL_MS],
-    )
-    .await?;
-    db::exec(
-        &c,
-        "UPDATE devices SET refresh_hash = ?1, refresh_expires = ?2, last_seen_ms = ?3 WHERE id = ?4",
-        p![token_hash(&new_refresh), now + REFRESH_TTL_MS, now, device_id.as_str()],
-    )
-    .await?;
-    db::exec(
-        &c,
-        "INSERT INTO access_tokens (hash, user_id, device_id, expires) VALUES (?1, ?2, ?3, ?4)",
-        p![token_hash(&access), user_id.as_str(), device_id.as_str(), now + ACCESS_TTL_MS],
-    )
-    .await?;
+    u.old_refresh.push(OldRefresh { hash: h, device_id: device_id.clone(), expires: now + REFRESH_TTL_MS });
+    if let Some(d) = u.devices.iter_mut().find(|d| d.id == device_id) {
+        d.refresh_hash = Some(token_hash(&new_refresh));
+        d.refresh_expires = now + REFRESH_TTL_MS;
+        d.last_seen_ms = now;
+    }
+    u.access_tokens.push(AccessToken {
+        hash: token_hash(&access),
+        user_id: u.id.clone(),
+        device_id: device_id.clone(),
+        expires: now + ACCESS_TTL_MS,
+    });
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(token_response(&u, &access, &new_refresh, None))
 }

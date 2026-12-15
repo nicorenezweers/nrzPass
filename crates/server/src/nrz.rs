@@ -1,12 +1,13 @@
 //! nrzPass-Erweiterungen: Serverinfo, verknuepfte Konten (Vaultwarden), Sicherheitsprotokoll,
 //! Geraete, Vaultwarden-Proxy und Downloads (macOS-App, Browser-Erweiterung).
 
-use crate::auth::{log_event, Auth};
-use crate::db::{self, int, opt_text, text};
+use crate::auth::log_event;
+use crate::auth::Auth;
 use crate::error::{ApiError, ApiResult};
 use crate::identity::{is_enc, revoke_device as revoke};
+use crate::store::Linked;
 use crate::util::{iso, new_id, now_ms, valid_id};
-use crate::{p, St};
+use crate::St;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -17,8 +18,7 @@ use nrzpass_core::api::{self, LinkedAccountRequest, ServerInfo};
 use serde_json::{json, Value};
 
 pub async fn info(State(st): State<St>) -> ApiResult<Json<ServerInfo>> {
-    let c = st.db.lock().await;
-    let users = db::query_one(&c, "SELECT COUNT(*) FROM users", vec![]).await?.map(|r| int(&r[0])).unwrap_or(0);
+    let users = st.store.count().await;
     Ok(Json(ServerInfo {
         name: "nrzPass".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -31,8 +31,8 @@ pub async fn info(State(st): State<St>) -> ApiResult<Json<ServerInfo>> {
 // Verknuepfte Konten
 // ---------------------------------------------------------------------------------------------
 
-fn linked_json(r: &db::Row) -> Value {
-    json!({"id": text(&r[0]), "data": text(&r[1]), "revisionDate": iso(int(&r[2]))})
+fn linked_json(l: &Linked) -> Value {
+    json!({"id": l.id, "data": l.data, "revisionDate": iso(l.revision_ms)})
 }
 
 fn linked_data(body: Value) -> ApiResult<String> {
@@ -44,22 +44,23 @@ fn linked_data(body: Value) -> ApiResult<String> {
 }
 
 pub async fn list_linked(State(st): State<St>, a: Auth) -> ApiResult<Json<Vec<Value>>> {
-    let c = st.db.lock().await;
-    let rows = db::query(&c, "SELECT id, data, revision_ms FROM linked_accounts WHERE user_id = ?1", p![a.user_id.as_str()]).await?;
-    Ok(Json(rows.iter().map(linked_json).collect()))
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(u.linked.iter().map(linked_json).collect()))
 }
 
 pub async fn create_linked(State(st): State<St>, a: Auth, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let data = linked_data(body)?;
-    let c = st.db.lock().await;
-    let n = db::query_one(&c, "SELECT COUNT(*) FROM linked_accounts WHERE user_id = ?1", p![a.user_id.as_str()]).await?.map(|r| int(&r[0])).unwrap_or(0);
-    if n >= 50 {
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    if u.linked.len() >= 50 {
         return Err(ApiError::bad("Zu viele verknuepfte Konten."));
     }
     let id = new_id();
     let now = now_ms();
-    db::exec(&c, "INSERT INTO linked_accounts (id, user_id, data, revision_ms) VALUES (?1, ?2, ?3, ?4)", p![id.as_str(), a.user_id.as_str(), data.as_str(), now]).await?;
-    Ok(Json(json!({"id": id, "data": data, "revisionDate": iso(now)})))
+    let l = Linked { id: id.clone(), data, revision_ms: now };
+    let out = linked_json(&l);
+    u.linked.push(l);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(out))
 }
 
 pub async fn update_linked(State(st): State<St>, a: Auth, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
@@ -67,21 +68,23 @@ pub async fn update_linked(State(st): State<St>, a: Auth, Path(id): Path<String>
     if !valid_id(&id) {
         return Err(ApiError::not_found());
     }
-    let c = st.db.lock().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
     let now = now_ms();
-    let n = db::exec(&c, "UPDATE linked_accounts SET data = ?1, revision_ms = ?2 WHERE id = ?3 AND user_id = ?4", p![data.as_str(), now, id.as_str(), a.user_id.as_str()]).await?;
-    if n == 0 {
-        return Err(ApiError::not_found());
-    }
-    Ok(Json(json!({"id": id, "data": data, "revisionDate": iso(now)})))
+    let l = u.linked.iter_mut().find(|l| l.id == id).ok_or_else(ApiError::not_found)?;
+    l.data = data;
+    l.revision_ms = now;
+    let out = linked_json(l);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(out))
 }
 
 pub async fn delete_linked(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let n = db::exec(&c, "DELETE FROM linked_accounts WHERE id = ?1 AND user_id = ?2", p![id.as_str(), a.user_id.as_str()]).await?;
-    if n == 0 {
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let Some(pos) = u.linked.iter().position(|l| l.id == id) else {
         return Err(ApiError::not_found());
-    }
+    };
+    u.linked.remove(pos);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 
@@ -90,45 +93,31 @@ pub async fn delete_linked(State(st): State<St>, a: Auth, Path(id): Path<String>
 // ---------------------------------------------------------------------------------------------
 
 pub async fn events(State(st): State<St>, a: Auth) -> ApiResult<Json<Vec<Value>>> {
-    let c = st.db.lock().await;
-    let rows = db::query(
-        &c,
-        "SELECT kind, ip, device, at_ms FROM events WHERE user_id = ?1 ORDER BY at_ms DESC, id DESC LIMIT 200",
-        p![a.user_id.as_str()],
-    )
-    .await?;
-    // Alte Eintraege aufraeumen (nur die letzten 1000 behalten)
-    let _ = db::exec(
-        &c,
-        "DELETE FROM events WHERE user_id = ?1 AND id NOT IN (SELECT id FROM events WHERE user_id = ?1 ORDER BY id DESC LIMIT 1000)",
-        p![a.user_id.as_str()],
-    )
-    .await;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let mut list: Vec<_> = u.events.iter().collect();
+    list.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    list.truncate(200);
     Ok(Json(
-        rows.iter()
-            .map(|r| json!({"kind": text(&r[0]), "ip": opt_text(&r[1]), "device": opt_text(&r[2]), "date": iso(int(&r[3]))}))
+        list.iter()
+            .map(|e| json!({"kind": e.kind, "ip": e.ip, "device": e.device, "date": iso(e.at_ms)}))
             .collect(),
     ))
 }
 
 pub async fn devices(State(st): State<St>, a: Auth) -> ApiResult<Json<Vec<Value>>> {
-    let c = st.db.lock().await;
-    let rows = db::query(
-        &c,
-        "SELECT id, name, dtype, created_ms, last_seen_ms FROM devices WHERE user_id = ?1 ORDER BY last_seen_ms DESC",
-        p![a.user_id.as_str()],
-    )
-    .await?;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let mut list: Vec<_> = u.devices.iter().collect();
+    list.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms));
     Ok(Json(
-        rows.iter()
-            .map(|r| {
+        list.iter()
+            .map(|d| {
                 json!({
-                    "id": text(&r[0]),
-                    "name": text(&r[1]),
-                    "deviceType": int(&r[2]),
-                    "created": iso(int(&r[3])),
-                    "lastSeen": iso(int(&r[4])),
-                    "current": text(&r[0]) == a.device_id,
+                    "id": d.id,
+                    "name": d.name,
+                    "deviceType": d.dtype,
+                    "created": iso(d.created_ms),
+                    "lastSeen": iso(d.last_seen_ms),
+                    "current": d.id == a.device_id,
                 })
             })
             .collect(),
@@ -136,12 +125,11 @@ pub async fn devices(State(st): State<St>, a: Auth) -> ApiResult<Json<Vec<Value>
 }
 
 pub async fn revoke_device(State(st): State<St>, a: Auth, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let c = st.db.lock().await;
-    let d = db::query_one(&c, "SELECT name FROM devices WHERE id = ?1 AND user_id = ?2", p![id.as_str(), a.user_id.as_str()])
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    revoke(&c, &id).await?;
-    log_event(&c, &a.user_id, "device_revoked", Some(&a.ip), Some(&text(&d[0]))).await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let name = u.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).ok_or_else(ApiError::not_found)?;
+    revoke(&mut u, &id);
+    log_event(&mut u, "device_revoked", Some(&a.ip), Some(&name));
+    st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
 

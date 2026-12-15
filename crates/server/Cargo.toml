@@ -1,6 +1,6 @@
 [package]
 name = "nrzpass-server"
-description = "nrzPass-Server: Web-Tresor und Bitwarden/Vaultwarden-kompatible API (axum + Turso, verschluesselt)"
+description = "nrzPass-Server: Web-Tresor, Bitwarden/Vaultwarden-kompatible API und KeePass-KDBX-Tresore (axum, dateibasiert)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,6 +29,9 @@ tower = "0.5"
 # Turso (SQLite in Rust) mit Verschluesselung der Datenbankdatei (AEGIS-256, reines Rust)
 turso = { version = "0.8.3", default-features = false, features = ["pure-rust-crypto"] }
 argon2 = { version = "0.5", features = ["std"] }
+# KeePass-KDBX-4-Tresore (eine Datei pro Benutzer) inkl. Schreiben
+keepass = { version = "0.18.9", default-features = false, features = ["save_kdbx4"] }
+kdbx_argon2 = { package = "rust-argon2", version = "3.0" }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
@@ -45,3 +48,4 @@ url = "2"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+nrzpass-core = { workspace = true, features = ["kdbx-import"] }

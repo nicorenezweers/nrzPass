@@ -365,6 +365,7 @@ fn ImportExport() -> impl IntoView {
     let export_open = RwSignal::new(false);
     let target = RwSignal::new(PRIMARY.to_string());
     let file_text = RwSignal::new(Option::<(String, String)>::None);
+    let file_bytes = RwSignal::new(Option::<(String, Vec<u8>)>::None);
     let file_pw = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let master = RwSignal::new(String::new());
@@ -378,20 +379,38 @@ fn ImportExport() -> impl IntoView {
         if let Some(f) = input.files().and_then(|l| l.get(0)) {
             let name = f.name();
             spawn_local(async move {
-                match env::read_file(f).await {
-                    Ok(t) => file_text.set(Some((name, t))),
+                match env::read_file_bytes(f).await {
+                    Ok(b) => {
+                        let kdbx = name.to_lowercase().ends_with(".kdbx")
+                            || (b.len() >= 4 && b[0] == 0x03 && b[1] == 0xd9 && b[2] == 0xa2 && b[3] == 0x9a);
+                        if kdbx {
+                            file_bytes.set(Some((name, b)));
+                            file_text.set(None);
+                        } else {
+                            file_bytes.set(None);
+                            file_text.set(Some((name, String::from_utf8_lossy(&b).into_owned())));
+                        }
+                    }
                     Err(e) => app.error(e),
                 }
             });
         }
     };
     let do_import = move || {
-        let Some((_, text)) = file_text.get_untracked() else { return app.error("Bitte eine Datei wählen") };
+        let bytes = file_bytes.get_untracked().map(|(_, b)| b);
+        let text = file_text.get_untracked().map(|(_, t)| t);
+        if bytes.is_none() && text.is_none() {
+            return app.error("Bitte eine Datei wählen");
+        }
         let pw = file_pw.get_untracked();
         busy.set(true);
         spawn_local(async move {
             gloo_timers::future::TimeoutFuture::new(30).await;
-            let r = match nrzpass_core::vault::import(&text, if pw.is_empty() { None } else { Some(pw.as_str()) }) {
+            let parsed = match bytes {
+                Some(b) => nrzpass_core::kdbx::import_kdbx(&b, if pw.is_empty() { None } else { Some(pw.as_str()) }, None),
+                None => nrzpass_core::vault::import(text.as_deref().unwrap_or(""), if pw.is_empty() { None } else { Some(pw.as_str()) }),
+            };
+            let r = match parsed {
                 Ok(imp) if imp.items.is_empty() => Err("Keine Einträge in der Datei gefunden".into()),
                 Ok(imp) => app.import(&target.get_untracked(), imp).await,
                 Err(e) => Err(e),
@@ -401,6 +420,7 @@ fn ImportExport() -> impl IntoView {
                 Ok(n) => {
                     import_open.set(false);
                     file_text.set(None);
+                    file_bytes.set(None);
                     file_pw.set(String::new());
                     app.toast(format!("{n} Einträge importiert"));
                 }
@@ -454,7 +474,7 @@ fn ImportExport() -> impl IntoView {
 
     view! {
         <Group title="Import & Export">
-            <Row title="Importieren" text="Bitwarden/Vaultwarden-JSON (auch passwortgeschützt), Bitwarden-CSV, Chrome-, Firefox-, Safari- und Edge-CSV.">
+            <Row title="Importieren" text="KeePass-Datenbank (.kdbx), Bitwarden/Vaultwarden-JSON (auch passwortgeschützt), Bitwarden-CSV, Chrome-, Firefox-, Safari- und Edge-CSV.">
                 <Button variant=ButtonVariant::Outline on_click=Callback::new(move |_| import_open.set(true))><Icon name="upload" />"Importieren"</Button>
             </Row>
             <Row title="Exportieren" text="Standard: passwortgeschützt (AES-256 + Argon2id) – lässt sich in nrzPass, Bitwarden und Vaultwarden wieder einlesen.">
@@ -464,7 +484,7 @@ fn ImportExport() -> impl IntoView {
                 <div class="grid gap-4">
                     <Show when=move || app.accounts.with(|a| a.len() > 1)><Field label="In Tresor"><Select value=target options=accounts /></Field></Show>
                     <Field label="Datei">
-                        <input type="file" accept=".json,.csv,text/csv,application/json" on:change=on_file
+                        <input type="file" accept=".kdbx,.json,.csv,text/csv,application/json" on:change=on_file
                             class="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-sm file:text-foreground" />
                     </Field>
                     <Field label="Passwort der Datei (falls geschützt)"><Input value=file_pw r#type="password" /></Field>

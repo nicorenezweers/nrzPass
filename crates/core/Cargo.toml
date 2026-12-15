@@ -6,8 +6,14 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# KeePass-KDBX-Import (im Browser/WASM und nativ)
+kdbx-import = ["dep:keepass"]
+
 [dependencies]
 serde.workspace = true
+keepass = { version = "0.18.9", default-features = false, optional = true }
 serde_json.workspace = true
 base64.workspace = true
 uuid.workspace = true

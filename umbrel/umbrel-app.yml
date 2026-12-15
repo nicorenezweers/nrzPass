@@ -2,7 +2,7 @@ manifestVersion: 1
 id: nrz-pass
 category: files
 name: nrzPass
-version: "1.1.0"
+version: "1.3.0"
 tagline: Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel
 icon: http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png
 port: 8490
@@ -18,8 +18,12 @@ description: >-
   Geraet (AES-256 + HMAC, Argon2id). Der Server sieht nie dein Master-Passwort
   und kann deinen Tresor nicht lesen.
 
-  - **Verschluesselte Datenbank:** Turso (Rust-SQLite) mit AEGIS-256, der
-  Schluessel kommt aus dem APP_SEED dieses Geraets.
+  - **KeePass-KDBX-Tresore:** Pro Benutzer eine eigene, mit dem Master-Passwort
+  geschuetzte KDBX-4-Datei (AES-256 + Argon2id) statt einer SQL-Datenbank.
+  Altdaten werden automatisch beim ersten Login migriert.
+
+  - **KeePass-Import:** Bestehende .kdbx-Datenbanken im Web-Tresor unter
+  Einstellungen -> Importieren hinzufuegen (lokal im Browser entschluesselt).
 
   - Zwei-Faktor (TOTP), Schutz gegen Brute-Force, Geraeteverwaltung,
   Sicherheitsprotokoll, automatische Sperre und Zwischenablage-Loeschung.
@@ -27,10 +31,11 @@ description: >-
 
   ## Vaultwarden-kompatibel
 
-  nrzPass spricht die Bitwarden-API: Dein Vaultwarden-Konto laesst sich unter
-  "Konten" hinzufuegen, Eintraege erscheinen direkt in nrzPass und lassen sich
-  mit einem Klick uebernehmen. Import aus Bitwarden, Vaultwarden, Chrome,
-  Firefox und Safari.
+  nrzPass spricht die Bitwarden-API: offizielle Bitwarden-Clients (auch die
+  iPhone-App) koennen nrzPass als eigenen Server nutzen. Dein Vaultwarden-Konto
+  laesst sich unter "Konten" hinzufuegen, Eintraege erscheinen direkt in nrzPass
+  und lassen sich mit einem Klick uebernehmen. Import aus KeePass (.kdbx),
+  Bitwarden, Vaultwarden, Chrome, Firefox und Safari.
 
 
   ## Apps
@@ -45,7 +50,11 @@ description: >-
   geschlossen. Das Programm kommt ohne eigenes Image aus dem nrzPass-Repo auf
   nrzGit (Port 8390) auf diesem Geraet - die App nrzGit muss installiert sein.
 releaseNotes: >-
-  Sicherheits-Updates: rsa 0.10 (Marvin-Angriff), cookie 0.18.3, url 2.5.9.
+  Tresore liegen jetzt pro Benutzer als echte KeePass-KDBX-4-Datei statt in einer
+  SQL-Datenbank (automatische Migration beim ersten Login), KeePass-Import
+  (.kdbx) im Web-Tresor, vollstaendige Bitwarden-Client-Unterstuetzung
+  (masterPasswordUnlock fuer aktuelle iOS-Apps), Zero-Knowledge und
+  Post-Quantum-TLS (X25519MLKEM768).
 developer: nrz
 website: http://100.78.107.162:8390/nicorenezweers/nrzPass
 submitter: nrz

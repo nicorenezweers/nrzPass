@@ -11,6 +11,8 @@ pub mod api;
 pub mod crypto;
 pub mod detect;
 pub mod generator;
+#[cfg(feature = "kdbx-import")]
+pub mod kdbx;
 pub mod passkey;
 pub mod strength;
 pub mod totp;

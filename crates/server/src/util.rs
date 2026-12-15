@@ -1,10 +1,16 @@
 //! Zeit, Zufall, Hilfsantworten.
 
+use crate::St;
+use axum::extract::{Query, State};
 use axum::Json;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use nrzpass_core::crypto::normalize_email;
 use rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+pub const SERVER_VERSION: &str = "2026.12.0";
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -47,16 +53,38 @@ pub async fn alive() -> Json<Value> {
 }
 
 pub async fn version() -> Json<Value> {
-    Json(json!("2025.1.0"))
+    Json(json!(SERVER_VERSION))
 }
 
 pub async fn bw_config() -> Json<Value> {
     Json(json!({
-        "version": "2025.1.0",
+        "version": SERVER_VERSION,
         "gitHash": "nrzpass",
         "server": {"name": "nrzPass", "url": "https://nrzgit/nicorenezweers/nrzPass"},
         "environment": {"vault": null, "api": null, "identity": null, "notifications": null, "sso": null},
         "featureStates": {},
         "object": "config"
     }))
+}
+
+/// Bitwarden-Clients fragen vor dem Login, ob das Geraet bekannt ist.
+pub async fn knowndevice(State(st): State<St>, Query(q): Query<HashMap<String, String>>) -> Json<bool> {
+    let email = normalize_email(q.get("email").map(String::as_str).unwrap_or(""));
+    let ident = q.get("deviceIdentifier").map(String::as_str).unwrap_or("");
+    if email.is_empty() || ident.is_empty() {
+        return Json(false);
+    }
+    let known = match st.store.find_by_email(&email).await {
+        Some(u) => u.devices.iter().any(|d| d.identifier == ident),
+        None => false,
+    };
+    Json(known)
+}
+
+pub async fn domains() -> Json<Value> {
+    Json(json!({"equivalentDomains": [], "globalEquivalentDomains": [], "object": "domains"}))
+}
+
+pub async fn empty_list() -> Json<Value> {
+    Json(json!({"data": [], "continuationToken": null, "object": "list"}))
 }

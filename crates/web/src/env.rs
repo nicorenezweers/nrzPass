@@ -281,6 +281,16 @@ pub async fn read_file(file: web_sys::File) -> Result<String, String> {
     await_promise(p).await?.as_string().ok_or("Datei nicht lesbar".into())
 }
 
+/// Liest eine Datei binaer (z. B. KeePass-KDBX-Dateien).
+pub async fn read_file_bytes(file: web_sys::File) -> Result<Vec<u8>, String> {
+    let p = call(&file.into(), "arrayBuffer", &[])?;
+    let buf = await_promise(p).await?;
+    let arr = js_sys::Uint8Array::new(&buf);
+    let mut out = vec![0u8; arr.length() as usize];
+    arr.copy_to(&mut out);
+    Ok(out)
+}
+
 /// Oeffnet eine Adresse in einem neuen Tab bzw. im Standardbrowser.
 pub fn open_url(url: &str) {
     if platform() == Platform::Tauri {
