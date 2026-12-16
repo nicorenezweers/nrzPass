@@ -51,13 +51,14 @@ description: >-
   nrzGit (Port 8390) auf diesem Geraet - die App nrzGit muss installiert sein.
 releaseNotes: >-
   Bitwarden-App auf dem Handy: weitere Endpunkte, die die iOS-/Android-App
-  nach dem Login aufruft (Geraeteliste, Push-Token ohne echten Push, Login-
-  Anfragen, Notfallzugriff, Favorit/Ordner per /api/ciphers/{id}/partial,
-  knowndevice per Header). /notifications/* liefert JSON-404 statt der Web-
-  Tresor-Seite, und jede fehlgeschlagene API-Anfrage erscheint in der Diagnose
-  unter /api/nrz/info. Dazu weiterhin der HTTPS-Eingang auf Port 8491 mit
-  eigener CA und iOS-Profil (/nrzpass.mobileconfig), KeePass-KDBX-4-Tresore,
-  Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).
+  nach dem Login aufruft (Geraeteliste, Push-Token ohne echten Push,
+  Login-Anfragen, Notfallzugriff, Favorit/Ordner per
+  /api/ciphers/{id}/partial, knowndevice per Header). /notifications/* liefert
+  JSON-404 statt der Web-Tresor-Seite, und jede fehlgeschlagene API-Anfrage
+  erscheint in der Diagnose unter /api/nrz/info. Dazu weiterhin der
+  HTTPS-Eingang auf Port 8491 mit eigener CA und iOS-Profil
+  (/nrzpass.mobileconfig), KeePass-KDBX-4-Tresore, Zero-Knowledge und
+  Post-Quantum-TLS (X25519MLKEM768).
 developer: nrz
 website: http://100.78.107.162:8390/nicorenezweers/nrzPass
 submitter: nrz
