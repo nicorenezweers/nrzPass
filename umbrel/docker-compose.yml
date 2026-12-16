@@ -41,6 +41,13 @@ services:
       - DOWNLOAD_DIR=/app/downloads
       # Erzwingt pro Release einen frischen Container.
       - APP_VERSION=${APP_VERSION}
+      # HTTPS fuer Bitwarden-Apps (iOS/Android): seit iOS 17 blockiert App Transport Security
+      # HTTP zu IP-Adressen; eigene Server brauchen HTTPS mit vertrauenswuerdigem Zertifikat.
+      # CA + Serverzertifikat erzeugt nrzPass selbst (Installation: /nrzpass-ca.crt).
+      - NRZPASS_TLS_PORT=8491
+      - NRZPASS_TLS_NAMES=nrzserver.netbird.cloud,localhost
+    ports:
+      - "8491:8491"
     volumes:
       - ${APP_DATA_DIR}/app:/app:ro
       - ${APP_DATA_DIR}/data:/data

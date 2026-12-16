@@ -2,7 +2,7 @@ manifestVersion: 1
 id: nrz-pass
 category: files
 name: nrzPass
-version: "1.3.5"
+version: "1.3.6"
 tagline: Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel
 icon: http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png
 port: 8490
@@ -50,12 +50,16 @@ description: >-
   geschlossen. Das Programm kommt ohne eigenes Image aus dem nrzPass-Repo auf
   nrzGit (Port 8390) auf diesem Geraet - die App nrzGit muss installiert sein.
 releaseNotes: >-
-  Diagnose fuer den Bitwarden-App-Login: /api/nrz/info zeigt jetzt die letzten
-  Anmeldeschritte (Prelogin, Token, Sync) mit Status, Dauer und Client-Kennung,
-  ohne Passwoerter oder Tokens. Dazu weiterhin der reparierte Bitwarden-Login
-  (JWT-Access-Token, Prelogin mit kdfSettings und salt, /api/config mit
-  server: null, /api/sync mit userDecryption), KeePass-KDBX-4-Tresore,
-  KeePass-Import (.kdbx), Zero-Knowledge und Post-Quantum-TLS.
+  HTTPS fuer die Bitwarden-App: nrzPass bietet jetzt einen TLS-Eingang auf
+  Port 8491 mit eigener Zertifizierungsstelle und einer iOS-Konfigurationsdatei
+  (/nrzpass.mobileconfig, Zertifikat auch einzeln unter /nrzpass-ca.crt). iOS
+  blockiert seit Version 17 unverschluesselte Verbindungen zu eigenen Servern
+  (App Transport Security); die App nutzt deshalb die Server-URL
+  https://nrzserver.netbird.cloud:8491. Die neue CA muss auf dem Telefon
+  einmal installiert und als vertrauenswuerdig aktiviert werden. Dazu weiterhin
+  die Login-Diagnose in /api/nrz/info (letzte Anmeldeschritte), der reparierte
+  Bitwarden-Login, KeePass-KDBX-4-Tresore, KeePass-Import (.kdbx),
+  Zero-Knowledge und Post-Quantum-TLS.
 developer: nrz
 website: http://100.78.107.162:8390/nicorenezweers/nrzPass
 submitter: nrz

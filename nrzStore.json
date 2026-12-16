@@ -3,7 +3,7 @@
   "app": "nrz-pass",
   "tagPrefix": "umbrel-",
   "package": "umbrel",
-  "releaseNotes": "Diagnose fuer den Bitwarden-App-Login: /api/nrz/info zeigt die letzten Anmeldeschritte (Prelogin, Token, Sync) mit Status und Client-Kennung, ohne Passwoerter oder Tokens. Dazu weiterhin der reparierte Bitwarden-Login (JWT-Access-Token, Prelogin mit kdfSettings und salt, /api/config mit server: null, /api/sync mit userDecryption), KeePass-KDBX-4-Tresore, KeePass-Import (.kdbx), Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).",
+  "releaseNotes": "HTTPS fuer die Bitwarden-App: nrzPass bietet jetzt einen TLS-Eingang auf Port 8491 mit eigener Zertifizierungsstelle und einer iOS-Konfigurationsdatei (/nrzpass.mobileconfig, Zertifikat auch einzeln unter /nrzpass-ca.crt). iOS blockiert seit Version 17 unverschluesselte Verbindungen zu eigenen Servern (App Transport Security); die App nutzt deshalb die Server-URL https://nrzserver.netbird.cloud:8491. Die neue CA muss auf dem Telefon einmal installiert und als vertrauenswuerdig aktiviert werden. Dazu weiterhin die Login-Diagnose in /api/nrz/info (letzte Anmeldeschritte), der reparierte Bitwarden-Login, KeePass-KDBX-4-Tresore, KeePass-Import (.kdbx), Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).",
   "manifest": {
     "tagline": "Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel",
     "icon": "http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png",

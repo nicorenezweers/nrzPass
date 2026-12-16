@@ -440,3 +440,55 @@ async fn full_flow() {
     let _ = SymmetricKey::generate();
 }
 
+/// HTTPS-Port mit eigener CA: Die Bitwarden-Apps auf iOS/Android verlangen fuer eigene Server
+/// HTTPS mit vertrauenswuerdigem Zertifikat. Der Server erzeugt CA + Zertifikat selbst und
+/// liefert CA/Installationsprofil aus.
+#[tokio::test]
+async fn https_works_with_own_ca() {
+    let dir = tempdir::TempDir::new();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let mut cfg = nrzpass_server::Config::for_dir(dir.0.clone());
+    cfg.tls_port = port;
+    cfg.tls_names = vec!["localhost".into()];
+    let _app = nrzpass_server::build(cfg).await.unwrap();
+
+    let ca_pem = std::fs::read_to_string(dir.0.join("tls").join("ca.pem")).unwrap();
+    let https = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap())
+        .resolve("localhost", SocketAddr::from(([127, 0, 0, 1], port)))
+        .build()
+        .unwrap();
+
+    let mut info = None;
+    for _ in 0..60 {
+        if let Ok(r) = https.get(format!("https://localhost:{port}/api/nrz/info")).send().await {
+            if r.status() == 200 {
+                info = Some(r.json::<Value>().await.unwrap());
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let info = info.expect("HTTPS-Antwort");
+    assert_eq!(info["tlsPort"], port);
+    assert_eq!(info["tlsNames"], json!(["localhost"]));
+
+    let r = https.get(format!("https://localhost:{port}/nrzpass-ca.crt")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("BEGIN CERTIFICATE"));
+
+    let r = https.get(format!("https://localhost:{port}/nrzpass.mobileconfig")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("com.apple.security.root") && body.contains("<string>Configuration</string>"));
+
+    // Ohne vertrauenswuerdige CA wird die Verbindung abgelehnt (wie beim Telefon ohne Profil)
+    let strict = reqwest::Client::builder()
+        .resolve("localhost", SocketAddr::from(([127, 0, 0, 1], port)))
+        .build()
+        .unwrap();
+    assert!(strict.get(format!("https://localhost:{port}/api/nrz/info")).send().await.is_err());
+}
+

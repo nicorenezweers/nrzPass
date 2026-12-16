@@ -45,6 +45,12 @@ pub struct AppState {
     pub dummy_hash: String,
     /// Letzte Anfragen/Anmeldeschritte fuer die Ferndiagnose ueber `/api/nrz/info`.
     pub diag: diag::Diag,
+    /// Zertifikat der lokalen CA (PEM) und als DER, falls der HTTPS-Port aktiv ist.
+    pub tls_ca_pem: Option<String>,
+    pub tls_ca_der: Option<Vec<u8>>,
+    /// HTTPS-Port und DNS-Namen (fuer `/api/nrz/info`).
+    pub tls_port: Option<u16>,
+    pub tls_names: Vec<String>,
 }
 
 pub type St = Arc<AppState>;
@@ -81,6 +87,25 @@ pub async fn build(cfg: Config) -> anyhow_like::Result<Router> {
         .build()
         .map_err(|e| e.to_string())?;
     let dummy_hash = auth::hash_password("nrzpass-dummy-value")?;
+
+    // Optionaler HTTPS-Eingang (fuer Bitwarden-Apps auf iOS/Android, die HTTPS verlangen).
+    let mut tls_acceptor = None;
+    let mut tls_ca_pem = None;
+    let mut tls_ca_der = None;
+    if cfg.tls_port != 0 {
+        match tls::setup(&cfg.tls_names, &cfg.data_dir) {
+            Ok(t) => {
+                tls_acceptor = Some(t.acceptor);
+                tls_ca_pem = Some(t.ca_pem);
+                tls_ca_der = Some(t.ca_der);
+            }
+            Err(e) => eprintln!("nrzPass: HTTPS nicht eingerichtet: {e}"),
+        }
+    }
+    let tls_port = if tls_acceptor.is_some() { Some(cfg.tls_port) } else { None };
+    let tls_names = cfg.tls_names.clone();
+    let bind_addr = cfg.address.clone();
+
     let state = Arc::new(AppState {
         ip_limit: ratelimit::RateLimiter::new(cfg.identity_rate_per_min, cfg.identity_rate_per_min as f64 / 60.0),
         proxy_limit: ratelimit::RateLimiter::new(120, 2.0),
@@ -91,8 +116,29 @@ pub async fn build(cfg: Config) -> anyhow_like::Result<Router> {
         http,
         dummy_hash,
         diag: diag::Diag::new(),
+        tls_ca_pem,
+        tls_ca_der,
+        tls_port,
+        tls_names,
     });
-    Ok(router(state))
+    let app = router(state);
+    if let (Some(acceptor), Some(port)) = (tls_acceptor, tls_port) {
+        let addr = format!("{bind_addr}:{port}");
+        match tokio::net::TcpListener::bind(&addr).await {
+            Ok(inner) => {
+                let listener = tls::TlsListener { inner, acceptor };
+                let app = app.clone();
+                eprintln!("nrzPass: HTTPS auf https://{addr} (CA unter /nrzpass-ca.crt)");
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<tls::PeerAddr>()).await {
+                        eprintln!("nrzPass: HTTPS-Server beendet: {e}");
+                    }
+                });
+            }
+            Err(e) => eprintln!("nrzPass: HTTPS-Port {addr} nicht verfuegbar: {e}"),
+        }
+    }
+    Ok(app)
 }
 
 pub fn router(state: St) -> Router {
@@ -102,6 +148,10 @@ pub fn router(state: St) -> Router {
         .route("/api/version", get(util::version))
         .route("/api/config", get(util::bw_config))
         // Identity
+        .route("/nrzpass-ca.crt", get(nrz::ca_crt))
+        .route("/nrzpass.mobileconfig", get(nrz::ca_mobileconfig))
+        .route("/api/nrz/ca.crt", get(nrz::ca_crt))
+        .route("/api/nrz/ca.mobileconfig", get(nrz::ca_mobileconfig))
         .route("/identity/accounts/prelogin", post(identity::prelogin))
         .route("/identity/accounts/prelogin/password", post(identity::prelogin))
         .route("/api/accounts/prelogin", post(identity::prelogin))

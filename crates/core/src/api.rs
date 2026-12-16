@@ -565,4 +565,10 @@ pub struct ServerInfo {
     /// Letzte fuer die Anmeldung relevante Anfragen (Diagnose, siehe `/api/nrz/info`).
     #[serde(default)]
     pub recent: Vec<String>,
+    /// HTTPS-Port, falls der Server zusaetzlich HTTPS anbietet (fuer Bitwarden-Apps).
+    #[serde(default)]
+    pub tls_port: Option<u16>,
+    /// DNS-Namen im Serverzertifikat des HTTPS-Ports.
+    #[serde(default)]
+    pub tls_names: Vec<String>,
 }

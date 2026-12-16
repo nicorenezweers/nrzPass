@@ -17,6 +17,12 @@ pub struct Config {
     pub db_key: Option<String>,
     /// Anfragen je Minute und IP auf `/identity/*` (und andere heikle Endpunkte).
     pub identity_rate_per_min: u32,
+    /// Zusaetzlicher HTTPS-Port (0 = aus). Bitwarden-Apps auf iOS/Android verlangen fuer
+    /// eigene Server HTTPS mit vertrauenswuerdigem Zertifikat (App Transport Security);
+    /// HTTP zu einer IP-Adresse blockiert iOS seit Version 17 komplett.
+    pub tls_port: u16,
+    /// DNS-Namen im vom Server erzeugten TLS-Zertifikat.
+    pub tls_names: Vec<String>,
 }
 
 fn flag(name: &str, default: bool) -> bool {
@@ -51,6 +57,10 @@ impl Config {
             seed: opt("NRZPASS_SEED"),
             db_key: opt("NRZPASS_DB_KEY"),
             identity_rate_per_min: opt("IDENTITY_RATE_PER_MIN").and_then(|p| p.parse().ok()).unwrap_or(10),
+            tls_port: opt("NRZPASS_TLS_PORT").and_then(|p| p.parse().ok()).unwrap_or(0),
+            tls_names: opt("NRZPASS_TLS_NAMES")
+                .map(|d| d.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_else(|| vec!["nrzserver.netbird.cloud".into(), "localhost".into()]),
         }
     }
 
@@ -69,6 +79,8 @@ impl Config {
             seed: None,
             db_key: None,
             identity_rate_per_min: 10,
+            tls_port: 0,
+            tls_names: vec!["localhost".into()],
         }
     }
 }

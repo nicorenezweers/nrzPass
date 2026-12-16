@@ -96,7 +96,11 @@ impl FromRequestParts<St> for Auth {
         if expires < now_ms() {
             return Err(ApiError::unauthorized());
         }
-        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0)
+            .or_else(|| parts.extensions.get::<ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0));
         Ok(Auth { user_id, device_id, ip: client_ip(st, &parts.headers, peer) })
     }
 }
@@ -107,7 +111,11 @@ pub struct ClientIp(pub String);
 impl FromRequestParts<St> for ClientIp {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, st: &St) -> Result<ClientIp, ApiError> {
-        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0)
+            .or_else(|| parts.extensions.get::<ConnectInfo<crate::tls::PeerAddr>>().map(|c| c.0.0));
         Ok(ClientIp(client_ip(st, &parts.headers, peer)))
     }
 }

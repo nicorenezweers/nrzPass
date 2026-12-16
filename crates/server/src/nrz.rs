@@ -25,7 +25,40 @@ pub async fn info(State(st): State<St>) -> ApiResult<Json<ServerInfo>> {
         signups_allowed: users == 0 || st.cfg.signups_allowed,
         has_users: users > 0,
         recent: st.diag.snapshot(),
+        tls_port: st.tls_port,
+        tls_names: st.tls_names.clone(),
     }))
+}
+
+/// Zertifikat der lokalen nrzPass-CA (PEM). Wird auf dem Telefon installiert und dort unter
+/// "Informationen -> Zertifikatsvertrauen" voll vertraut, damit die Bitwarden-App HTTPS nutzen kann.
+pub async fn ca_crt(State(st): State<St>) -> Response {
+    match st.tls_ca_pem.as_deref() {
+        Some(pem) => (
+            [
+                (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+                (header::CONTENT_DISPOSITION, "inline; filename=\"nrzpass-ca.crt\""),
+            ],
+            pem.to_string(),
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "HTTPS ist auf diesem Server nicht aktiv.").into_response(),
+    }
+}
+
+/// Apple-Konfigurationsprofil mit derselben CA zum direkten Installieren auf iPhone/iPad.
+pub async fn ca_mobileconfig(State(st): State<St>) -> Response {
+    match st.tls_ca_der.as_deref() {
+        Some(der) => (
+            [
+                (header::CONTENT_TYPE, "application/x-apple-aspen-config"),
+                (header::CONTENT_DISPOSITION, "inline; filename=\"nrzpass-ca.mobileconfig\""),
+            ],
+            crate::tls::mobileconfig(der, &new_id(), &new_id()),
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "HTTPS ist auf diesem Server nicht aktiv.").into_response(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
