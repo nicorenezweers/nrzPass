@@ -14,4 +14,4 @@ Quellcode liegt auf `main`.
 | `update.json` | Update-Info für die Browser-Erweiterung |
 | `SHA256SUMS` | Prüfsummen |
 
-Stand: nrzPass 1.3.4, gebaut aus 8ce5c7c plus SDK-Prelogin-Fix (Bitwarden-App-Login repariert: kdfSettings/salt, prelogin/password, JWT, config, userDecryption).
+Stand: nrzPass 1.3.5, gebaut aus 23f55d7 (Login-Diagnose in /api/nrz/info: letzte Requests und Anmeldeschritte, dazu 1.3.4-Fixes).
