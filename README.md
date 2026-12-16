@@ -14,4 +14,4 @@ Quellcode liegt auf `main`.
 | `update.json` | Update-Info für die Browser-Erweiterung |
 | `SHA256SUMS` | Prüfsummen |
 
-Stand: nrzPass 1.3.5, gebaut aus 23f55d7 (Login-Diagnose in /api/nrz/info: letzte Requests und Anmeldeschritte, dazu 1.3.4-Fixes).
+Stand: nrzPass 1.3.6, gebaut aus c75fd11 (HTTPS-Eingang mit eigener CA und iOS-Profil fuer die Bitwarden-App auf Port 8491, dazu 1.3.5-Diagnose).
