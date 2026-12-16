@@ -29,10 +29,15 @@ pub async fn prelogin(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): 
     let row = st.store.find_by_email(&email).await;
     // Unbekannte E-Mail: Standardwerte, damit niemand herausfindet, welche Konten es gibt
     let kdf = Kdf::DEFAULT;
+    let known = row.is_some();
     let (kind, iter, mem, par) = match row {
         Some(u) => (u.kdf, u.kdf_iter, u.kdf_mem, u.kdf_par),
         None => (kdf.kind(), kdf.iterations(), kdf.memory(), kdf.parallelism()),
     };
+    st.diag.add(format!(
+        "prelogin {} bekannt={known} kdf={kind}/{iter}/{mem:?}/{par:?}",
+        crate::diag::mask_email(&email)
+    ));
     // Aktuelle Bitwarden-Clients (SDK-Prelogin) erwarten kdfSettings und salt; die alten
     // Felder bleiben fuer aeltere Clients erhalten (wie im offiziellen Bitwarden-Server).
     let pre: PreloginResponse = PreloginResponse {
@@ -306,10 +311,12 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
     let Some(mut u) = st.store.find_by_email(&email).await else {
         // Gleiche Rechenzeit wie bei einem echten Konto
         auth::verify_password(client_hash, st.dummy_hash.clone()).await;
+        st.diag.add(format!("token {} unbekanntes Konto", crate::diag::mask_email(&email)));
         return Err(ApiError::grant(WRONG));
     };
     if u.locked_until > now_ms() {
         let mins = ((u.locked_until - now_ms()) / 60_000) + 1;
+        st.diag.add(format!("token {} gesperrt", crate::diag::mask_email(&email)));
         return Err(ApiError::too_many(&format!(
             "Zu viele Fehlversuche – das Konto ist noch {mins} Minute(n) gesperrt."
         )));
@@ -317,6 +324,15 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
     if client_hash.is_empty() || !auth::verify_password(client_hash.clone(), u.pw_hash.clone()).await {
         register_failure(&mut u, "login_failed", ip, &device_name);
         st.store.put(&u).await.map_err(ApiError::internal)?;
+        st.diag.add(format!(
+            "token {} falsches Passwort/Hash (laenge={}, kdf={}/{}/{mem:?}/{par:?})",
+            crate::diag::mask_email(&email),
+            client_hash.len(),
+            u.kdf,
+            u.kdf_iter,
+            mem = u.kdf_mem,
+            par = u.kdf_par
+        ));
         return Err(ApiError::grant(WRONG));
     }
 
@@ -338,7 +354,10 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
     if let Some(sealed) = u.totp_secret.as_deref() {
         let token = get("twoFactorToken");
         let provider = get("twoFactorProvider").unwrap_or_else(|| "0".into());
-        let Some(token) = token else { return Err(two_factor_required()) };
+        let Some(token) = token else {
+            st.diag.add(format!("token {} TOTP noetig", crate::diag::mask_email(&email)));
+            return Err(two_factor_required());
+        };
         if provider == "5" {
             let ok = existing.is_some_and(|i| {
                 let d = &u.devices[i];
@@ -418,6 +437,7 @@ async fn password_grant(st: &St, ip: &str, f: &HashMap<String, String>) -> Resul
     });
     log_event(&mut u, "login", Some(ip), Some(&device_name));
     st.store.put(&u).await.map_err(ApiError::internal)?;
+    st.diag.add(format!("token {} ok (Geraet {}, {}", crate::diag::mask_email(&email), device_name, device_type));
     Ok(token_response(&u, &access, &refresh, remember_token))
 }
 

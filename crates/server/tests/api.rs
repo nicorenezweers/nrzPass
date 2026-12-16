@@ -170,6 +170,16 @@ async fn full_flow() {
     assert_eq!(b["error"], "invalid_grant");
     let (s, tok) = t.login(&hash, &[]).await;
     assert_eq!(s, 200, "{tok}");
+    // Diagnose: /api/nrz/info listet die letzten Anmeldeschritte (ohne Passwoerter/Tokens).
+    let (s, info2) = t.get("/api/nrz/info", None).await;
+    assert_eq!(s, 200);
+    let recent = info2["recent"].as_array().expect("recent fehlt in /api/nrz/info");
+    let has = |needle: &str| recent.iter().any(|r| r.as_str().is_some_and(|l| l.contains(needle)));
+    assert!(has("prelogin n***@example.ch bekannt=true"), "{recent:?}");
+    assert!(has("token n***@example.ch ok"), "{recent:?}");
+    assert!(has("POST /identity/connect/token -> 200"), "{recent:?}");
+    assert!(has("falsches Passwort/Hash"), "{recent:?}");
+    assert!(!recent.iter().any(|r| r.as_str().is_some_and(|l| l.contains(hash.as_str()))), "Hash darf nicht im Log stehen");
     let parsed: api::TokenResponse = api::from_value_lenient(tok.clone()).unwrap();
     let access = parsed.access_token.clone();
     // Bitwarden-Apps (iOS/Android) parsen das Access-Token als JWT und brauchen diese Claims.

@@ -562,4 +562,7 @@ pub struct ServerInfo {
     pub version: String,
     pub signups_allowed: bool,
     pub has_users: bool,
+    /// Letzte fuer die Anmeldung relevante Anfragen (Diagnose, siehe `/api/nrz/info`).
+    #[serde(default)]
+    pub recent: Vec<String>,
 }

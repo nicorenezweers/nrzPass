@@ -157,6 +157,44 @@ pub async fn security_headers(State(st): State<St>, req: Request, next: Next) ->
     r
 }
 
+/// Haelt die letzten fuer die Anmeldung relevanten Anfragen fuer `/api/nrz/info` fest:
+/// Methode, Pfad, Status, Dauer und User-Agent. So laesst sich ohne App-Logs sehen, wo ein
+/// Bitwarden-Client (iPhone/Android) auf dem Weg zum Login stehen bleibt.
+pub async fn request_log(State(st): State<St>, req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let ua: String = req
+        .headers()
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(48)
+        .collect();
+    let track = path.starts_with("/identity/")
+        || path.starts_with("/api/two-factor")
+        || matches!(
+            path.as_str(),
+            "/api/config"
+                | "/api/sync"
+                | "/api/accounts/prelogin"
+                | "/api/accounts/prelogin/password"
+                | "/api/accounts/profile"
+                | "/api/accounts/revision-date"
+                | "/api/devices/knowndevice"
+        );
+    let start = std::time::Instant::now();
+    let r = next.run(req).await;
+    if track {
+        let ms = start.elapsed().as_millis();
+        st.diag.add(format!(
+            "{method} {path} -> {} {ms}ms ua=\"{ua}\"",
+            r.status().as_u16()
+        ));
+    }
+    r
+}
+
 /// CORS nur fuer die Browser-Erweiterung und die macOS-App (Tauri). Ohne Cookies: die Anmeldung
 /// laeuft ueber Bearer-Tokens, die eine fremde Seite nicht kennt.
 pub fn cors_layer() -> CorsLayer {

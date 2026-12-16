@@ -8,6 +8,7 @@ pub mod account;
 pub mod auth;
 pub mod ciphers;
 pub mod config;
+pub mod diag;
 pub mod error;
 pub mod identity;
 pub mod keys;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Argon2-Hash eines Zufallswerts: gleicht die Antwortzeit bei unbekannten E-Mails an.
     pub dummy_hash: String,
+    /// Letzte Anfragen/Anmeldeschritte fuer die Ferndiagnose ueber `/api/nrz/info`.
+    pub diag: diag::Diag,
 }
 
 pub type St = Arc<AppState>;
@@ -87,6 +90,7 @@ pub async fn build(cfg: Config) -> anyhow_like::Result<Router> {
         web,
         http,
         dummy_hash,
+        diag: diag::Diag::new(),
     });
     Ok(router(state))
 }
@@ -154,6 +158,7 @@ pub fn router(state: St) -> Router {
         .fallback(web::static_handler)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(state.clone(), web::security_headers))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), web::request_log))
         .with_state(state)
 }
 

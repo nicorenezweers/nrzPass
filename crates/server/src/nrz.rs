@@ -24,6 +24,7 @@ pub async fn info(State(st): State<St>) -> ApiResult<Json<ServerInfo>> {
         version: env!("CARGO_PKG_VERSION").into(),
         signups_allowed: users == 0 || st.cfg.signups_allowed,
         has_users: users > 0,
+        recent: st.diag.snapshot(),
     }))
 }
 
