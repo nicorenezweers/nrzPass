@@ -71,9 +71,19 @@ pub async fn bw_config() -> Json<Value> {
 }
 
 /// Bitwarden-Clients fragen vor dem Login, ob das Geraet bekannt ist.
-pub async fn knowndevice(State(st): State<St>, Query(q): Query<HashMap<String, String>>) -> Json<bool> {
-    let email = normalize_email(q.get("email").map(String::as_str).unwrap_or(""));
-    let ident = q.get("deviceIdentifier").map(String::as_str).unwrap_or("");
+/// Aeltere Clients senden `?email=&deviceIdentifier=`, neuere die Header `X-Request-Email`
+/// (Base64url) und `X-Device-Identifier`.
+pub async fn knowndevice(
+    State(st): State<St>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<bool> {
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
+    let header_email = header("x-request-email")
+        .and_then(|e| B64URL.decode(e.trim_end_matches('=')).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let email = normalize_email(header_email.as_deref().or(q.get("email").map(String::as_str)).unwrap_or(""));
+    let ident = header("x-device-identifier").or(q.get("deviceIdentifier").map(String::as_str)).unwrap_or("");
     if email.is_empty() || ident.is_empty() {
         return Json(false);
     }

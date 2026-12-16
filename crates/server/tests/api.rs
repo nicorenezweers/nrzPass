@@ -250,6 +250,42 @@ async fn full_flow() {
     org["organizationId"] = json!(uuid::Uuid::new_v4().to_string());
     assert_eq!(t.post("/api/ciphers", Some(&access), org).await.0, 400);
 
+    // Endpunkte der Bitwarden-Handy-Apps nach dem Login
+    let ident = "6b1c9a1e-2f8b-4c55-9d43-1a3c1f6a0001";
+    assert_eq!(t.put(&format!("/api/devices/identifier/{ident}/token"), &access, json!({"pushToken": "x"})).await.0, 200);
+    assert_eq!(t.put(&format!("/api/devices/identifier/{ident}/clear-token"), &access, json!({})).await.0, 200);
+    let (s, dev) = t.get(&format!("/api/devices/identifier/{ident}"), Some(&access)).await;
+    assert_eq!(s, 200);
+    assert_eq!(dev["name"], "Testgeraet");
+    let (s, devs) = t.get("/api/devices", Some(&access)).await;
+    assert_eq!((s, devs["data"].as_array().unwrap().len()), (200, 1));
+    for p in ["/api/auth-requests", "/api/emergency-access/trusted", "/api/emergency-access/granted"] {
+        let (s, l) = t.get(p, Some(&access)).await;
+        assert_eq!((s, l["object"].as_str()), (200, Some("list")), "{p}");
+        assert_eq!(t.get(p, None).await.0, 401, "{p}");
+    }
+    let (s, all) = t.get("/api/ciphers", Some(&access)).await;
+    assert_eq!((s, all["data"][0]["id"].as_str()), (200, Some(cid.as_str())));
+    let (s, part) = t.put(&format!("/api/ciphers/{cid}/partial"), &access, json!({"folderId": folder_id, "favorite": true})).await;
+    assert_eq!(s, 200, "{part}");
+    assert_eq!((part["favorite"].as_bool(), part["folderId"].as_str()), (Some(true), Some(folder_id.as_str())));
+    let (s, part) = t.put(&format!("/api/ciphers/{cid}/partial"), &access, json!({"folderId": null, "favorite": false})).await;
+    assert_eq!((s, part["favorite"].as_bool(), part["folderId"].is_null()), (200, Some(false), true));
+    assert_eq!(t.put(&format!("/api/ciphers/{cid}/partial"), &access, json!({"folderId": folder_id})).await.0, 200);
+    assert_eq!(t.get(&format!("/api/ciphers/{cid}/details"), Some(&access)).await.0, 200);
+    // Neuere Apps fragen knowndevice per Header (E-Mail Base64url) statt Query
+    let known = t
+        .http
+        .get(format!("{}/api/devices/knowndevice", t.base))
+        .header("X-Request-Email", "bmljb0BleGFtcGxlLmNo")
+        .header("X-Device-Identifier", ident)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(known.json::<Value>().await.unwrap(), json!(true));
+    // SignalR-Push gibt es nicht: JSON-404 statt Web-Tresor-Seite
+    assert_eq!(t.post("/notifications/hub/negotiate", Some(&access), json!({})).await.0, 404);
+
     // Sync + Entschluesseln
     let (s, sync) = t.get("/api/sync", Some(&access)).await;
     assert_eq!(s, 200);

@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-apple-ffi"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "base64 0.22.1",
  "nrzpass-core",
@@ -4156,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-bar"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -4181,7 +4181,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-core"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "aes 0.8.4",
  "argon2",
@@ -4209,7 +4209,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-desktop"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "block2",
  "nrzpass-apple-ffi",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-extension"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "js-sys",
  "nrzpass-core",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-server"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "argon2",
  "axum",
@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "nrzpass-web"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "console_error_panic_hook",
  "gloo-timers",
@@ -9200,7 +9200,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.3.6"
+version = "1.3.7"
 dependencies = [
  "serde_json",
 ]

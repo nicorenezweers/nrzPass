@@ -13,6 +13,7 @@ pub mod error;
 pub mod identity;
 pub mod keys;
 pub mod legacy;
+pub mod mobile;
 pub mod nrz;
 pub mod ratelimit;
 pub mod store;
@@ -167,8 +168,18 @@ pub fn router(state: St) -> Router {
         .route("/api/accounts/verify-password", post(account::verify_password))
         .route("/api/accounts/delete", post(account::delete_account))
         .route("/api/accounts", delete(account::delete_account))
+        .route("/api/accounts/password-hint", post(mobile::password_hint))
         // Geraete / Bitwarden-Client-Kompatibilitaet
         .route("/api/devices/knowndevice", get(util::knowndevice))
+        .route("/api/devices", get(mobile::devices))
+        .route("/api/devices/identifier/{id}", get(mobile::device_by_identifier))
+        .route("/api/devices/identifier/{id}/token", put(mobile::push_ok).post(mobile::push_ok))
+        .route("/api/devices/identifier/{id}/clear-token", put(mobile::push_ok).post(mobile::push_ok))
+        .route("/api/devices/identifier/{id}/web-push-auth", put(mobile::push_ok).post(mobile::push_ok))
+        .route("/api/auth-requests", get(mobile::empty_authed_list))
+        .route("/api/auth-requests/pending", get(mobile::empty_authed_list))
+        .route("/api/emergency-access/trusted", get(mobile::empty_authed_list))
+        .route("/api/emergency-access/granted", get(mobile::empty_authed_list))
         .route("/api/settings/domains", get(util::domains))
         .route("/api/collections", get(util::empty_list))
         .route("/api/organizations", get(util::empty_list))
@@ -180,13 +191,15 @@ pub fn router(state: St) -> Router {
         .route("/api/two-factor/authenticator", put(account::enable_authenticator).post(account::enable_authenticator))
         .route("/api/two-factor/disable", put(account::disable_two_factor).post(account::disable_two_factor))
         // Eintraege und Ordner
-        .route("/api/ciphers", post(ciphers::create))
+        .route("/api/ciphers", get(ciphers::list).post(ciphers::create))
         .route("/api/ciphers/create", post(ciphers::create_with_collections))
         .route(
             "/api/ciphers/import",
             post(ciphers::import).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
         )
         .route("/api/ciphers/{id}", get(ciphers::get_one).put(ciphers::update).post(ciphers::update).delete(ciphers::hard_delete))
+        .route("/api/ciphers/{id}/details", get(ciphers::get_one))
+        .route("/api/ciphers/{id}/partial", put(ciphers::partial).post(ciphers::partial))
         .route("/api/ciphers/{id}/delete", put(ciphers::soft_delete).post(ciphers::soft_delete))
         .route("/api/ciphers/{id}/restore", put(ciphers::restore).post(ciphers::restore))
         .route("/api/folders", get(ciphers::list_folders).post(ciphers::create_folder))

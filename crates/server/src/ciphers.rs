@@ -402,3 +402,38 @@ pub async fn delete_folder(State(st): State<St>, a: Auth, Path(id): Path<String>
     st.store.put(&u).await.map_err(ApiError::internal)?;
     Ok(Json(json!({})))
 }
+
+/// `GET /api/ciphers`: alle Eintraege (die Apps nutzen sonst `/api/sync`).
+pub async fn list(State(st): State<St>, a: Auth) -> ApiResult<Json<Value>> {
+    let _gate = st.store.vault_gate().await;
+    let u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (_key, v) = st.open_vault(&u).await?;
+    let data: Vec<Value> = v.ciphers.iter().map(cipher_json).collect();
+    Ok(Json(json!({"data": data, "continuationToken": null, "object": "list"})))
+}
+
+/// `PUT /api/ciphers/{id}/partial`: nur Ordner und Favorit aendern (Stern bzw. Verschieben in
+/// der Bitwarden-App), ohne die verschluesselten Daten neu zu senden.
+pub async fn partial(State(st): State<St>, a: Auth, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let body = api::normalize_keys(body);
+    let folder_id = body.get("folderId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let favorite = body.get("favorite").and_then(Value::as_bool);
+    let _gate = st.store.vault_gate().await;
+    let mut u = st.store.get(&a.user_id).await.ok_or_else(ApiError::unauthorized)?;
+    let (key, mut v) = st.open_vault(&u).await?;
+    check_folder(&v, &folder_id)?;
+    let now = now_ms();
+    let row = {
+        let c = find_cipher_mut(&mut v, &id)?;
+        c.folder_id = folder_id;
+        if let Some(f) = favorite {
+            c.favorite = f as i64;
+        }
+        c.revision_ms = now;
+        c.clone()
+    };
+    st.write_vault(&u, &key, &v).await?;
+    bump_revision(&mut u);
+    st.store.put(&u).await.map_err(ApiError::internal)?;
+    Ok(Json(cipher_json(&row)))
+}

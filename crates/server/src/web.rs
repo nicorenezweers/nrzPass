@@ -81,7 +81,14 @@ fn is_hashed(path: &str) -> bool {
 }
 
 fn is_api(path: &str) -> bool {
-    path.starts_with("/api/") || path == "/api" || path.starts_with("/identity/") || path == "/alive"
+    path.starts_with("/api/")
+        || path == "/api"
+        || path.starts_with("/identity/")
+        || path == "/alive"
+        // Bitwarden-Push (SignalR) und Ereignisse: nrzPass hat beides nicht, die Apps sollen
+        // aber JSON-404 statt der Web-Tresor-Seite bekommen.
+        || path.starts_with("/notifications/")
+        || path.starts_with("/events/")
 }
 
 pub async fn static_handler(State(st): State<St>, method: Method, uri: Uri) -> Response {
@@ -185,6 +192,9 @@ pub async fn request_log(State(st): State<St>, req: Request, next: Next) -> Resp
         );
     let start = std::time::Instant::now();
     let r = next.run(req).await;
+    // Zusaetzlich jede fehlgeschlagene API-Anfrage: zeigt, welche Endpunkte ein Client
+    // (z. B. eine neuere Bitwarden-App) erwartet, die nrzPass noch nicht kennt.
+    let track = track || (is_api(&path) && r.status().as_u16() >= 400);
     if track {
         let ms = start.elapsed().as_millis();
         st.diag.add(format!(
