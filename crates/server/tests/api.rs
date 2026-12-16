@@ -149,8 +149,18 @@ async fn full_flow() {
     assert_eq!(pre["kdf"], 1);
     assert_eq!(pre["kdfIterations"], 2);
     assert_eq!(pre["kdfMemory"], 16);
+    // Neue SDK-Prelogin-Felder (Bitwarden-Clients 2026.x)
+    assert_eq!(pre["kdfSettings"]["kdfType"], 1);
+    assert_eq!(pre["kdfSettings"]["iterations"], 2);
+    assert_eq!(pre["kdfSettings"]["memory"], 16);
+    assert_eq!(pre["kdfSettings"]["parallelism"], 1);
+    assert_eq!(pre["salt"], "nico@example.ch");
+    let (_, pre2) = t.post("/identity/accounts/prelogin/password", None, json!({"email": "nico@example.ch"})).await;
+    assert_eq!(pre2["salt"], "nico@example.ch");
+    assert_eq!(pre2["kdfSettings"]["kdfType"], 1);
     let (_, unknown) = t.post("/identity/accounts/prelogin", None, json!({"Email": "niemand@example.ch"})).await;
     assert_eq!(unknown["kdfMemory"], 64);
+    assert_eq!(unknown["salt"], "niemand@example.ch");
 
     // Anmeldung
     let mk = MasterKey::derive(pw, EMAIL, KDF).unwrap();

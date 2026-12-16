@@ -30,7 +30,11 @@ pub fn cipher_json(r: &CipherRow) -> Value {
     m.insert("collectionIds".into(), json!([]));
     m.insert("attachments".into(), Value::Null);
     m.insert("object".into(), json!("cipherDetails"));
-    for k in ["card", "identity", "login", "secureNote", "sshKey", "fields", "passwordHistory", "notes", "key"] {
+    for k in [
+        "card", "identity", "login", "secureNote", "sshKey", "fields", "passwordHistory", "notes", "key",
+        "permissions", "encryptedFor", "archivedDate", "data", "bankAccount", "driversLicense", "passport",
+        "attachments2",
+    ] {
         m.entry(k).or_insert(Value::Null);
     }
     m.entry("reprompt").or_insert(json!(0));

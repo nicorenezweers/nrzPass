@@ -22,27 +22,35 @@ pub const REFRESH_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
 pub const REMEMBER_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
 const MAX_FAILED: i64 = 5;
 
-pub async fn prelogin(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): Json<Value>) -> ApiResult<Json<PreloginResponse>> {
+pub async fn prelogin(State(st): State<St>, ClientIp(ip): ClientIp, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     auth::limit_ip(&st, &ip)?;
     let req: PreloginRequest = api::from_value_lenient(body).map_err(|_| ApiError::bad("E-Mail fehlt."))?;
     let email = normalize_email(&req.email);
     let row = st.store.find_by_email(&email).await;
     // Unbekannte E-Mail: Standardwerte, damit niemand herausfindet, welche Konten es gibt
     let kdf = Kdf::DEFAULT;
-    Ok(Json(match row {
-        Some(u) => PreloginResponse {
-            kdf: u.kdf,
-            kdf_iterations: u.kdf_iter,
-            kdf_memory: u.kdf_mem,
-            kdf_parallelism: u.kdf_par,
-        },
-        None => PreloginResponse {
-            kdf: kdf.kind(),
-            kdf_iterations: kdf.iterations(),
-            kdf_memory: kdf.memory(),
-            kdf_parallelism: kdf.parallelism(),
-        },
-    }))
+    let (kind, iter, mem, par) = match row {
+        Some(u) => (u.kdf, u.kdf_iter, u.kdf_mem, u.kdf_par),
+        None => (kdf.kind(), kdf.iterations(), kdf.memory(), kdf.parallelism()),
+    };
+    // Aktuelle Bitwarden-Clients (SDK-Prelogin) erwarten kdfSettings und salt; die alten
+    // Felder bleiben fuer aeltere Clients erhalten (wie im offiziellen Bitwarden-Server).
+    let pre: PreloginResponse = PreloginResponse {
+        kdf: kind,
+        kdf_iterations: iter,
+        kdf_memory: mem,
+        kdf_parallelism: par,
+    };
+    let mut v = serde_json::to_value(&pre).map_err(ApiError::internal)?;
+    v["kdfSettings"] = json!({
+        "kdfType": kind,
+        "iterations": iter,
+        "memory": mem,
+        "parallelism": par
+    });
+    // Salz fuer die Master-Schluessel-Ableitung: bei nrzPass die normalisierte E-Mail.
+    v["salt"] = json!(email);
+    Ok(Json(v))
 }
 
 fn valid_email(e: &str) -> bool {
@@ -205,6 +213,7 @@ fn token_response(u: &UserData, access: &str, refresh: &str, remember: Option<St
         "refresh_token": refresh,
         "Key": u.akey,
         "PrivateKey": u.private_key,
+        "AccountKeys": null,
         "Kdf": u.kdf,
         "KdfIterations": u.kdf_iter,
         "KdfMemory": u.kdf_mem,
@@ -212,6 +221,8 @@ fn token_response(u: &UserData, access: &str, refresh: &str, remember: Option<St
         "ResetMasterPassword": false,
         "ForcePasswordReset": false,
         "scope": "api offline_access",
+        "MasterPasswordPolicy": null,
+        "TwoFactorToken": null,
         "unofficialServer": true,
         "UserDecryptionOptions": {
             "hasMasterPassword": true,

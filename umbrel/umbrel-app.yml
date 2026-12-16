@@ -2,7 +2,7 @@ manifestVersion: 1
 id: nrz-pass
 category: files
 name: nrzPass
-version: "1.3.3"
+version: "1.3.4"
 tagline: Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel
 icon: http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png
 port: 8490
@@ -50,12 +50,12 @@ description: >-
   geschlossen. Das Programm kommt ohne eigenes Image aus dem nrzPass-Repo auf
   nrzGit (Port 8390) auf diesem Geraet - die App nrzGit muss installiert sein.
 releaseNotes: >-
-  Login in der offiziellen Bitwarden-App (iOS/Android) repariert: Das
-  Access-Token ist jetzt ein Bitwarden-kompatibles JWT, /api/config liefert
-  server: null und /api/sync enthaelt userDecryption.masterPasswordUnlock.
-  Zusaetzlich weiterhin KeePass-KDBX-4-Tresore pro Benutzer (automatische
-  Migration beim ersten Login), KeePass-Import (.kdbx) im Web-Tresor,
-  Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).
+  Bitwarden-App-Login weiter repariert: Prelogin liefert jetzt kdfSettings und
+  salt wie der offizielle Bitwarden-Server (SDK-Prelogin) und der Endpunkt
+  /identity/accounts/prelogin/password wird bedient. Dazu JWT-Access-Token,
+  /api/config mit server: null und /api/sync mit userDecryption. Weiterhin
+  KeePass-KDBX-4-Tresore pro Benutzer (automatische Migration beim ersten
+  Login), KeePass-Import (.kdbx), Zero-Knowledge und Post-Quantum-TLS.
 developer: nrz
 website: http://100.78.107.162:8390/nicorenezweers/nrzPass
 submitter: nrz

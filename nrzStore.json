@@ -3,7 +3,7 @@
   "app": "nrz-pass",
   "tagPrefix": "umbrel-",
   "package": "umbrel",
-  "releaseNotes": "Login in der offiziellen Bitwarden-App (iOS/Android) repariert: Access-Token als Bitwarden-kompatibles JWT, /api/config mit server: null und /api/sync mit userDecryption.masterPasswordUnlock. Zusaetzlich KeePass-KDBX-4-Tresore pro Benutzer (automatische Migration beim ersten Login), KeePass-Import (.kdbx) im Web-Tresor, Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).",
+  "releaseNotes": "Bitwarden-App-Login weiter repariert: Prelogin liefert kdfSettings und salt wie der offizielle Bitwarden-Server (SDK-Prelogin) und /identity/accounts/prelogin/password wird bedient. Dazu JWT-Access-Token, /api/config mit server: null und /api/sync mit userDecryption. Weiterhin KeePass-KDBX-4-Tresore pro Benutzer (automatische Migration beim ersten Login), KeePass-Import (.kdbx), Zero-Knowledge und Post-Quantum-TLS (X25519MLKEM768).",
   "manifest": {
     "tagline": "Passwort-Manager in Rust - Zero-Knowledge, Vaultwarden-kompatibel",
     "icon": "http://100.78.107.162:8390/nicorenezweers/nrzStore/raw/branch/main/nrz-pass/icon.png",

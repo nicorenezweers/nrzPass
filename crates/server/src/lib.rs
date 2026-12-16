@@ -99,7 +99,9 @@ pub fn router(state: St) -> Router {
         .route("/api/config", get(util::bw_config))
         // Identity
         .route("/identity/accounts/prelogin", post(identity::prelogin))
+        .route("/identity/accounts/prelogin/password", post(identity::prelogin))
         .route("/api/accounts/prelogin", post(identity::prelogin))
+        .route("/api/accounts/prelogin/password", post(identity::prelogin))
         .route("/identity/accounts/register", post(identity::register))
         .route("/api/accounts/register", post(identity::register))
         .route("/identity/connect/token", post(identity::token))
